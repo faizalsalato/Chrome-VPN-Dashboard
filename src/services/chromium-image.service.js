@@ -136,8 +136,35 @@ class ChromiumImageService {
           labels: { [RECIPE_LABEL]: recipe }
         }
       );
+      // O followProgress de build NÃO lança erro no callback: quando o build
+      // falha, ele só emite linhas com `errorDetail` e termina "com sucesso".
+      // Sem esta guarda, o serviço declarava a imagem pronta e o próximo
+      // createContainer morria com "No such image" — o que parecia build OK.
       await new Promise((resolve, reject) => {
-        docker.modem.followProgress(stream, (err) => (err ? reject(err) : resolve()));
+        docker.modem.followProgress(
+          stream,
+          (err, output) => {
+            if (err) return reject(err);
+            const failure = Array.isArray(output)
+              ? output.find((line) => line && (line.errorDetail || line.error))
+              : null;
+            if (failure) {
+              const detail = failure.errorDetail || {};
+              return reject(
+                new Error(
+                  `build de ${image} falhou: ${detail.message || failure.error || 'erro desconhecido'}`
+                )
+              );
+            }
+            resolve();
+          },
+          (line) => {
+            if (line && line.errorDetail) {
+              // Sinaliza de imediato, sem esperar o fim do stream.
+              reject(new Error(`build de ${image} falhou: ${line.errorDetail.message || 'erro desconhecido'}`));
+            }
+          }
+        );
       });
     } finally {
       fs.rmSync(context, { recursive: true, force: true });

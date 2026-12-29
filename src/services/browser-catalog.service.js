@@ -132,7 +132,30 @@ async function catalog(options = {}) {
 async function pull(client, image) {
   const stream = await client.pull(image);
   await new Promise((resolve, reject) => {
-    client.modem.followProgress(stream, (err) => (err ? reject(err) : resolve()));
+    // Pull (ao contrário do build) entrega o erro no callback — mas o
+    // errorDetail também pode chegar numa linha antes do fim; trata os dois
+    // caminhos para nunca declarar uma imagem baixada que não existe.
+    client.modem.followProgress(
+      stream,
+      (err, output) => {
+        if (err) return reject(err);
+        const failure = Array.isArray(output)
+          ? output.find((line) => line && (line.errorDetail || line.error))
+          : null;
+        if (failure) {
+          const detail = failure.errorDetail || {};
+          return reject(
+            new Error(`pull de ${image} falhou: ${detail.message || failure.error || 'erro desconhecido'}`)
+          );
+        }
+        resolve();
+      },
+      (line) => {
+        if (line && line.errorDetail) {
+          reject(new Error(`pull de ${image} falhou: ${line.errorDetail.message || 'erro desconhecido'}`));
+        }
+      }
+    );
   });
 }
 
