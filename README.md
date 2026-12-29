@@ -33,8 +33,8 @@ Dashboard web para gerenciamento de instâncias Chrome com **VPN** (Gluetun + Su
 ## Instalação Rápida
 
 ```bash
-chmod +x install-and-run.sh
-./install-and-run.sh
+chmod +x setup.sh
+./setup.sh install
 ```
 
 O instalador **pergunta o domínio** e a **porta** (e o email do certificado) e mostra o que vai
@@ -64,17 +64,37 @@ não colidir com outro processo no host. O instalador pergunta, mas também acei
 Para correr **sem interação** (CI, cloud-init, Ansible), informe o domínio:
 
 ```bash
-./install-and-run.sh --domain exemplo.com --port 8080 --email eu@exemplo.com --yes
+./setup.sh install --domain exemplo.com --port 8080 --email eu@exemplo.com --yes
 # ou
-BASE_DOMAIN=exemplo.com PORT=8080 ./install-and-run.sh
+BASE_DOMAIN=exemplo.com PORT=8080 ./setup.sh install
 ```
 
 O que ele faz: instala o Node.js (se faltar), copia o projeto para
 `/opt/chrome-vpn-dashboard`, instala as dependências, cria o serviço systemd
 (`chrome-vpn-dashboard`), gera o vhost do painel no nginx (**com
 `client_max_body_size 0`**, para o envio de ficheiros), pede o certificado no
-Let's Encrypt e liga a swap (idempotente). `./install-and-run.sh --help` lista as
+Let's Encrypt e liga a swap (idempotente). `./setup.sh --help` lista as ações e
 opções.
+
+### Gerir a instalação
+
+O mesmo `setup.sh` faz a manutenção (sempre como root):
+
+```bash
+./setup.sh port 8080              # troca a porta local (unit + proxy_pass do nginx)
+./setup.sh password               # troca a senha (pergunta duas vezes)
+./setup.sh password --admin-pass nova-senha --admin-user admin
+./setup.sh status                 # unit, porta, domínio e nginx
+./setup.sh uninstall              # para e remove serviço, vhost, /opt e log
+./setup.sh uninstall --keep-data  # guarda data/ em /root antes de apagar /opt
+./setup.sh uninstall --purge-certs # também remove o certificado do painel
+```
+
+`port` só muda a porta de loopback: o acesso de fora continua pelo domínio
+(80/443 do nginx). `password` atualiza o hash no banco (o seed só cria o
+login na primeira arranque) e o `Environment=ADMIN_PASS` do unit, por isso
+não precisa de reiniciar. `uninstall` não toca em Docker, Node, nginx nem
+certbot do host, nem nas contas do Let's Encrypt.
 
 ## Instalação Manual
 
@@ -366,7 +386,7 @@ dashboard/
 ├── data/                      # SQLite (auto-criado)
 ├── package.json
 ├── Dockerfile                 # Imagem só do painel (API + web); Docker/nginx ficam no host
-└── install-and-run.sh         # Instalação completa: Node, systemd, nginx, certbot, swap
+└── setup.sh                   # Gerir: install, uninstall, port, password, status
 ```
 
 ## API Endpoints
@@ -406,7 +426,7 @@ nohup node src/server.js > /tmp/dashboard.log 2>&1 &
 
 ## Rodar com systemd
 
-O instaldor `install-and-run.sh` já cria e ativa este unit. Ele usa
+O `setup.sh install` já cria e ativa este unit. Ele usa
 `Environment=` (não `EnvironmentFile`) porque **o dashboard lê `process.env`,
 não um `.env`** — o `.env` no diretório é apenas referência. O ambiente real
 vive no unit. Exemplo equivalente ao que o script gera:

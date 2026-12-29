@@ -1,0 +1,910 @@
+#!/bin/bash
+# ============================================================
+# setup.sh — Gerencia o Dashboard Chrome/VPN neste host
+#
+# Ações:
+#   install      Instala/atualiza o painel (Node, Docker, npm, systemd,
+#                nginx, Let's Encrypt e swap) — o instalador original.
+#   uninstall    Para e remove o serviço, o vhost do painel, a cópia de
+#                /opt/chrome-vpn-dashboard e (se pedido) o banco de dados.
+#                Docker/Node/nginx/certbot do host ficam de fora.
+#   port         Troca a porta local do painel (unit systemd + proxy_pass
+#                do nginx). O acesso de fora continua pelo domínio.
+#   password     Troca a senha do painel: grava o novo hash no banco e
+#                atualiza o unit (o seed só cria o login na 1ª arranque).
+#   status       Mostra unit, porta, domínio e estado do nginx.
+#
+#   ./setup.sh install
+#   ./setup.sh install --domain exemplo.com --port 8080
+#   ./setup.sh port 8080
+#   ./setup.sh password
+#   ./setup.sh uninstall --keep-data
+# ============================================================
+
+set -e
+
+# --- Constantes do projeto (sobrescrevíveis por ambiente) ----------
+SERVICE_NAME="${SERVICE_NAME:-chrome-vpn-dashboard}"
+APP_DIR="${APP_DIR:-/opt/chrome-vpn-dashboard}"
+UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+NGINX_SITE="/etc/nginx/sites-available/dashboard"
+LOG_FILE="/var/log/chrome-vpn-dashboard.log"
+
+# --- Validadores ------------------------------------------------------
+# Domínio: rótulos com letras/números/hífen, separados por ponto, com pelo
+# menos um ponto e uma extensão de 2+ letras. Nada de http://, barras,
+# espaços ou ponto final (o certificado do Let's Encrypt recusaria).
+valid_domain() {
+  printf '%s' "$1" | grep -Eq '^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$'
+}
+
+valid_email() {
+  printf '%s' "$1" | grep -Eq '^[^@[:space:]]+@([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$'
+}
+
+# Usuário do painel: 3 a 32 caracteres, começando por letra/número (evita
+# nomes que confundem o systemd ou o formulário de login).
+valid_user() {
+  printf '%s' "$1" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._-]{2,31}$'
+}
+
+# Porta TCP do painel: 1–65535, só dígitos, sem zero à esquerda (senão
+# `08080` passaria e o systemd/Node receberiam um valor ambíguo).
+valid_port() {
+  case "$1" in
+    ''|*[!0-9]*|0*|*[[:space:]]*) return 1 ;;
+  esac
+  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+# Senha do painel: 8+ caracteres, sem espaços nem dois-pontos. O
+# `Environment=` do systemd termina a linha no espaço e usa `:` para o valor
+# por omissão — uma senha com qualquer um dos dois quebraria o unit.
+valid_pass() {
+  case "$1" in
+    *[[:space:]]*|*:*) return 1 ;;
+  esac
+  [ ${#1} -ge 8 ]
+}
+
+# --- Utilitários ------------------------------------------------------
+# Tudo aqui mexe em apt, systemd e nginx: sem root o script para no meio.
+require_root() {
+  if [ "$(id -u)" != "0" ]; then
+    echo "❌ Rode como root (ex.: sudo -i, depois ./setup.sh ...)."
+    echo "   O script instala pacotes, cria o serviço systemd e configura o nginx."
+    exit 1
+  fi
+}
+
+# Lê uma `Environment=CHAVE=valor` do unit. Vazio se o unit não existir.
+unit_env() {
+  [ -f "$UNIT_FILE" ] || return 1
+  sed -n "s/^Environment=$1=//p" "$UNIT_FILE" | head -1
+}
+
+# Troca só o valor de `Environment=CHAVE=` no unit (sem recriar o resto).
+set_unit_env() {
+  [ -f "$UNIT_FILE" ] || { echo "❌ Unit não encontrado: $UNIT_FILE"; return 1; }
+  if grep -q "^Environment=$1=" "$UNIT_FILE"; then
+    # Senha pode ter / & \ — escapeia o valor antes de o pôr na substituição.
+    local esc="${2//\\/\\\\}"
+    esc="${esc//&/\\&}"
+    sed -i "s|^Environment=$1=.*|Environment=$1=$esc|" "$UNIT_FILE"
+  else
+    sed -i "/^\[Service\]/a Environment=$1=$2" "$UNIT_FILE"
+  fi
+}
+
+# Porta atual do painel: unit (fonte da verdade) e, se não houver unit,
+# o proxy_pass do vhost raiz.
+current_port() {
+  local p
+  p=$(unit_env PORT)
+  if [ -n "$p" ]; then echo "$p"; return 0; fi
+  if [ -f "$NGINX_SITE" ]; then
+    grep -oE 'proxy_pass http://localhost:[0-9]+' "$NGINX_SITE" | head -1 | grep -oE '[0-9]+$'
+    return 0
+  fi
+  return 1
+}
+
+current_domain() {
+  local d
+  d=$(unit_env DOMAIN)
+  if [ -n "$d" ]; then echo "$d"; return 0; fi
+  if [ -f "$NGINX_SITE" ]; then
+    grep -oE 'server_name [^;]+' "$NGINX_SITE" | head -1 | awk '{print $2}'
+    return 0
+  fi
+  return 1
+}
+
+# Leitura sem eco para senhas; só funciona com terminal. Sem terminal,
+# cai para a flag --admin-pass.
+read_password_twice() {
+  local senha1 senha2
+  while true; do
+    if ! read -r -s -p "   Senha (8+ caracteres): " senha1; then
+      echo
+      echo "❌ Entrada encerrada sem senha informada."
+      exit 1
+    fi
+    echo
+    if ! valid_pass "$senha1"; then
+      echo "   ✗ Senha curta demais (mínimo 8) ou com espaço/dois-pontos."
+      continue
+    fi
+    if ! read -r -s -p "   Repita a senha: " senha2; then
+      echo
+      echo "❌ Entrada encerrada sem senha informada."
+      exit 1
+    fi
+    echo
+    if [ "$senha1" != "$senha2" ]; then
+      echo "   ✗ As senhas não conferem. Vamos de novo."
+      continue
+    fi
+    printf '%s' "$senha1"
+    return 0
+  done
+}
+
+# Atualiza o hash da senha no banco. O seed do dashboard só cria o login
+# na primeira arranque, por isso trocar só o unit não mudaria a senha em
+# uso. O banco fica em $APP_DIR/data/dashboard.db (DATABASE_PATH ou
+# produção). Roda o Node do host sobre o node_modules já instalado.
+update_password_in_db() {
+  local db="$APP_DIR/data/dashboard.db" nova_senha="$1"
+  if [ ! -f "$db" ]; then
+    echo "ℹ️  Banco ainda não existe ($db) — a senha nova entra no primeiro arranque."
+    return 0
+  fi
+  if ! command -v node >/dev/null 2>&1; then
+    echo "⚠️  Node não encontrado: o unit foi atualizado, mas o banco não."
+    echo "    Rode ./setup.sh password de novo após instalar o Node."
+    return 1
+  fi
+  DATABASE_PATH="$db" node -e '
+    const Database = require("better-sqlite3");
+    const bcrypt = require("bcryptjs");
+    const db = new Database(process.env.DATABASE_PATH);
+    const user = process.env.ADMIN_USER || "admin";
+    const next = process.argv[1];
+    const hash = bcrypt.hashSync(next, 10);
+    const changed = db.prepare("UPDATE users SET password_hash = ? WHERE username = ?").run(hash, user);
+    if (changed.changes === 0) {
+      console.log(`[setup] usuário ${user} ainda não existe no banco — o seed vai criá-lo com a senha nova.`);
+    } else {
+      console.log(`[setup] senha de ${user} atualizada no banco.`);
+    }
+    db.close();
+  ' "$nova_senha"
+}
+
+# ============================================================
+# install
+# ============================================================
+do_install() {
+  BASE_DOMAIN="${BASE_DOMAIN:-}"
+  PORT_ARG=""
+  EMAIL_ARG=""
+  ADMIN_USER_ARG=""
+  ADMIN_PASS_ARG=""
+  SENHA_GERADA=0
+  ASSUME_YES="${ASSUME_YES:-0}"
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --domain)    BASE_DOMAIN="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --domain=*)  BASE_DOMAIN="${1#*=}"; shift ;;
+      --port)      PORT_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --port=*)    PORT_ARG="${1#*=}"; shift ;;
+      --email)     EMAIL_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --email=*)   EMAIL_ARG="${1#*=}"; shift ;;
+      --admin-user)    ADMIN_USER_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --admin-user=*)  ADMIN_USER_ARG="${1#*=}"; shift ;;
+      --admin-pass)    ADMIN_PASS_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --admin-pass=*)  ADMIN_PASS_ARG="${1#*=}"; shift ;;
+      --yes|-y)    ASSUME_YES=1; shift ;;
+      -*) echo "Opção desconhecida: $1 (use ./setup.sh install --help)"; exit 1 ;;
+      *)  EMAIL_ARG="$1"; shift ;;   # compatibilidade: 1º argumento era o email
+    esac
+  done
+
+  require_root
+
+  if [ -z "$BASE_DOMAIN" ]; then
+    if [ ! -t 0 ]; then
+      echo "❌ Domínio não informado. Use: BASE_DOMAIN=exemplo.com $0 install  (ou --domain exemplo.com)"
+      exit 1
+    fi
+    echo "🌐 Domínio do painel"
+    echo "   O painel fica neste domínio e cada instância ganha um subdomínio"
+    echo "   (chrome1.<domínio>, chrome2.<domínio>…). O DNS já precisa de apontar"
+    echo "   para este servidor — o certificado do Let's Encrypt é pedido agora."
+    echo
+    while true; do
+      if ! read -r -p "   Domínio (ex: exemplo.com): " BASE_DOMAIN; then
+        echo
+        echo "❌ Entrada encerrada sem domínio informado."
+        exit 1
+      fi
+      if valid_domain "$BASE_DOMAIN"; then break; fi
+      echo "   ✗ Domínio inválido. Escreva só o domínio — sem http://, sem barras, sem espaços."
+    done
+  fi
+  if ! valid_domain "$BASE_DOMAIN"; then
+    echo "❌ Domínio inválido: \"$BASE_DOMAIN\""
+    exit 1
+  fi
+
+  # Porta HTTP do painel (onde o vhost raiz do nginx faz proxy_pass). É só
+  # uma porta de LOOPBACK: quem entra de fora usa o domínio (80/443 do nginx),
+  # nunca esta porta diretamente. Precedência: --port > PORT do ambiente >
+  # pergunta (com terminal) > 3001.
+  if [ -n "$PORT_ARG" ]; then
+    PORT="$PORT_ARG"
+  elif [ -n "${PORT:-}" ]; then
+    PORT="$PORT"
+  else
+    PORT=""
+    if [ -t 0 ]; then
+      echo "🔌 Porta do painel"
+      echo "   Porta local onde o dashboard escuta (o nginx faz proxy para ela)."
+      echo "   Porta livre no host, entre 1 e 65535 — o acesso de fora continua"
+      echo "   pelo domínio (80/443), não por esta porta."
+      while true; do
+        if ! read -r -p "   Porta [3001]: " resposta_porta; then
+          echo
+          echo "❌ Entrada encerrada sem porta informada."
+          exit 1
+        fi
+        PORT="${resposta_porta:-3001}"
+        if valid_port "$PORT"; then break; fi
+        echo "   ✗ Porta inválida (1–65535, só números). A porta $PORT não pode ser usada."
+      done
+    else
+      PORT=3001
+    fi
+  fi
+  if ! valid_port "$PORT"; then
+    echo "❌ Porta inválida: \"$PORT\" (use um número entre 1 e 65535)"
+    exit 1
+  fi
+  DASHBOARD_PORT="$PORT"
+
+  BASE_PORT="${BASE_PORT:-4001}"
+  PROXY_INJECTOR_BASE_PORT="${PROXY_INJECTOR_BASE_PORT:-8150}"
+
+  EMAIL="${EMAIL_ARG:-${EMAIL:-}}"
+  if [ -z "$EMAIL" ]; then
+    sugestao="admin@$BASE_DOMAIN"
+    if [ -t 0 ]; then
+      echo
+      echo "📧 Email do certificado (o Let's Encrypt avisa aqui antes de expirar)"
+      while true; do
+        if ! read -r -p "   Email [$sugestao]: " resposta_email; then
+          echo
+          echo "❌ Entrada encerrada sem email informado."
+          exit 1
+        fi
+        EMAIL="${resposta_email:-$sugestao}"
+        if valid_email "$EMAIL"; then break; fi
+        echo "   ✗ Email inválido."
+      done
+    else
+      EMAIL="$sugestao"
+    fi
+  fi
+
+  ADMIN_USER="${ADMIN_USER_ARG:-${ADMIN_USER:-}}"
+  if [ -z "$ADMIN_USER" ]; then
+    ADMIN_USER="admin"
+    if [ -t 0 ]; then
+      echo
+      echo "👤 Login do painel"
+      while true; do
+        if ! read -r -p "   Usuário [$ADMIN_USER]: " resposta_user; then
+          echo
+          echo "❌ Entrada encerrada sem usuário informado."
+          exit 1
+        fi
+        ADMIN_USER="${resposta_user:-$ADMIN_USER}"
+        if valid_user "$ADMIN_USER"; then break; fi
+        echo "   ✗ Usuário inválido (3–32 caracteres: letras, números, . _ -)."
+      done
+    fi
+  fi
+  if ! valid_user "$ADMIN_USER"; then
+    echo "❌ Usuário inválido: \"$ADMIN_USER\""
+    exit 1
+  fi
+
+  # Senha: digitada duas vezes e sem eco. Sem terminal (CI, cloud-init) é
+  # gerada uma aleatória — melhor do que deixar `admin123` num servidor exposto.
+  ADMIN_PASS="${ADMIN_PASS_ARG:-${ADMIN_PASS:-}}"
+  if [ -z "$ADMIN_PASS" ]; then
+    if [ -t 0 ]; then
+      ADMIN_PASS=$(read_password_twice)
+    else
+      ADMIN_PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-16)"
+      SENHA_GERADA=1
+    fi
+  fi
+  if ! valid_pass "$ADMIN_PASS"; then
+    echo "❌ Senha inválida: use 8+ caracteres, sem espaços nem dois-pontos."
+    exit 1
+  fi
+
+  echo "🚀 Dashboard Chrome/VPN - Instalação e Deploy"
+  echo "================================================"
+  echo "   Domínio : $BASE_DOMAIN"
+  echo "   Email   : $EMAIL"
+  echo "   Painel  : porta $PORT  |  instâncias: $BASE_PORT+id"
+  echo "   Login   : $ADMIN_USER / $ADMIN_PASS"
+  if [ "$SENHA_GERADA" = "1" ]; then
+    echo "   ⚠️  Senha gerada agora — guarde-a: não é mostrada outra vez."
+  fi
+  echo
+
+  if [ "$ASSUME_YES" != "1" ] && [ -t 0 ]; then
+    read -r -p "   Continuar? [S/n] " resposta || true
+    case "$resposta" in
+      n|N|nao|não|Não|NAO|NÃO) echo "Cancelado."; exit 0 ;;
+    esac
+  fi
+
+  if ! command -v node &> /dev/null; then
+    echo "📦 Instalando Node.js 20..."
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    apt-get install -y nodejs
+  fi
+  echo "✅ Node.js $(node --version)"
+
+  # Docker: o dashboard cria containers (navegador, gluetun) e fala com o
+  # Docker do HOST — sem ele o painel sobe, mas nenhuma instância é criada.
+  if command -v docker &> /dev/null && docker info &> /dev/null; then
+    echo "✅ Docker $(docker --version | cut -d' ' -f3 | tr -d ',')"
+  else
+    echo "📦 Instalando Docker..."
+    if curl -fsSL https://get.docker.com | sh; then
+      systemctl enable --now docker >/dev/null 2>&1 || true
+      sleep 3
+      if docker info &> /dev/null; then
+        echo "✅ Docker $(docker --version | cut -d' ' -f3 | tr -d ',')"
+      else
+        echo "⚠️  Docker instalado, mas o daemon não responde: verifique 'systemctl status docker'."
+      fi
+    else
+      echo "⚠️  Não consegui instalar o Docker automaticamente."
+      echo "    Instale à mão (https://docs.docker.com/engine/install/) e rode este script de novo."
+    fi
+  fi
+
+  sudo mkdir -p "$APP_DIR"
+  sudo cp -r . "$APP_DIR/"
+  cd "$APP_DIR"
+
+  echo "📦 Instalando dependências npm..."
+  npm install --production 2>/dev/null
+  mkdir -p "$APP_DIR/data"
+
+  # Matar processos anteriores se existirem (só do próprio dashboard)
+  pkill -f "$APP_DIR.*node src/server.js" 2>/dev/null || true
+  sleep 1
+
+  # Arquivo de ambiente (referência; a fonte da verdade é o systemd — o
+  # dashboard NÃO lê .env, só process.env). Mantido para documentar as
+  # variáveis; o unit carrega os mesmos valores via Environment=.
+  if [ ! -f "$APP_DIR/.env" ]; then
+    cat > "$APP_DIR/.env" << EOF
+DOMAIN=$BASE_DOMAIN
+PORT=$PORT
+BASE_PORT=$BASE_PORT
+MAX_INSTANCES=${MAX_INSTANCES:-20}
+JWT_SECRET=${JWT_SECRET:-$(openssl rand -hex 32)}
+SESSION_EXPIRY=${SESSION_EXPIRY:-86400}
+ADMIN_USER=${ADMIN_USER:-admin}
+ADMIN_PASS=${ADMIN_PASS:-admin123}
+NGINX_ENABLED=true
+PROXY_INJECTOR_BASE_PORT=$PROXY_INJECTOR_BASE_PORT
+CERTBOT_EMAIL=$EMAIL
+# CloakBrowser (antidetect). Imagem oficial + imagem derivada local com
+# KasmVNC e áudio (ver deploy/browser-image/).
+CLOAKBROWSER_IMAGE=cloakhq/cloakbrowser:latest
+BROWSER_IMAGE=chrome-vpn-dashboard-browser:latest
+KASM_PORT=9225
+# Áudio do container: taxa e canais do PCM que vai para o cliente web
+# (24000 x 1 canal ≈ 48 kB/s). Ver deploy/browser-image/audio-bridge.py.
+AUDIO_RATE=24000
+AUDIO_CHANNELS=1
+# Envio de ficheiros para o perfil: 0 = SEM teto (o limite é o disco).
+MAX_UPLOAD_BYTES=0
+EOF
+    echo "⚠️  Edite $APP_DIR/.env (referência) e o JWT_SECRET no unit systemd!"
+    chmod 600 "$APP_DIR/.env"
+  fi
+
+  echo ""
+  echo "🌐 Configurando Nginx + HTTPS..."
+  apt-get install -y nginx certbot python3-certbot-nginx openssl curl
+
+  # Serviço systemd (fonte da verdade do ambiente: o dashboard lê
+  # process.env, NÃO .env — daí as variáveis irem em Environment=).
+  echo "⚙️ Criando serviço systemd ($SERVICE_NAME)..."
+  sudo tee "/etc/systemd/system/${SERVICE_NAME}.service" > /dev/null << EOF
+[Unit]
+Description=Chrome VPN Dashboard ($BASE_DOMAIN)
+Documentation=https://github.com/faizalsalato/Chrome-VPN-Dashboard
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=$APP_DIR
+Environment=PORT=$PORT
+Environment=DOMAIN=$BASE_DOMAIN
+Environment=BASE_PORT=$BASE_PORT
+Environment=MAX_INSTANCES=${MAX_INSTANCES:-20}
+Environment=JWT_SECRET=${JWT_SECRET:-change-this-secret}
+Environment=SESSION_EXPIRY=${SESSION_EXPIRY:-86400}
+Environment=ADMIN_USER=${ADMIN_USER:-admin}
+Environment=ADMIN_PASS=${ADMIN_PASS:-admin123}
+Environment=NGINX_ENABLED=true
+Environment=PROXY_INJECTOR_BASE_PORT=$PROXY_INJECTOR_BASE_PORT
+Environment=CERTBOT_EMAIL=$EMAIL
+# CloakBrowser / KasmVNC (tela + áudio) e envio de ficheiros
+Environment=CLOAKBROWSER_IMAGE=cloakhq/cloakbrowser:latest
+Environment=BROWSER_IMAGE=chrome-vpn-dashboard-browser:latest
+Environment=KASM_PORT=9225
+Environment=AUDIO_RATE=24000
+Environment=AUDIO_CHANNELS=1
+Environment=MAX_UPLOAD_BYTES=0
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=3
+StandardOutput=append:/var/log/chrome-vpn-dashboard.log
+StandardError=append:/var/log/chrome-vpn-dashboard.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  # O unit carrega o JWT e a senha do painel em Environment=: fica 600 (só root).
+  sudo chmod 600 "/etc/systemd/system/${SERVICE_NAME}.service"
+  sudo systemctl daemon-reload
+  sudo systemctl enable "$SERVICE_NAME"
+  sudo systemctl restart "$SERVICE_NAME"
+
+  echo "📝 Criando configuração Nginx..."
+  cat > /etc/nginx/sites-available/dashboard <<EOF
+server {
+    listen 80;
+    server_name $BASE_DOMAIN;
+
+    # Envio de ficheiros para o perfil da instância (botão ⬆ Enviar): SEM teto de
+    # corpo — o padrão do nginx é 1 MB, que barrava até fotos. O pedido também
+    # não é bufferizado: o ficheiro passa direto para o dashboard, que o grava
+    # em streaming (o limite real é o espaço em disco).
+    client_max_body_size 0;
+
+    location / {
+        proxy_pass http://localhost:$DASHBOARD_PORT;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_cache_bypass \$http_upgrade;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+EOF
+
+  ln -sf /etc/nginx/sites-available/dashboard /etc/nginx/sites-enabled/dashboard
+  rm -f /etc/nginx/sites-enabled/default
+  nginx -t
+  systemctl reload nginx
+  echo "✅ Nginx configurado (HTTP)"
+
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+    echo "ℹ️  ufw ativo — confirme que 80 e 443 estão liberados:"
+    echo "    ufw allow 80/tcp && ufw allow 443/tcp"
+  fi
+
+  obter_certificado "$BASE_DOMAIN" "$EMAIL"
+
+  # Swap (uma vez: repetir o install não recria o ficheiro)
+  if ! swapon --show | grep -q '/swapfile'; then
+    if [ ! -f /swapfile ]; then
+      sudo fallocate -l "${SWAP_SIZE:-12G}" /swapfile
+      sudo chmod 600 /swapfile
+      sudo mkswap /swapfile
+    fi
+    sudo swapon /swapfile
+  fi
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab > /dev/null
+
+  echo ""
+  echo "✅ Dashboard instalado e rodando na porta $PORT!"
+  echo "📍 https://$BASE_DOMAIN"
+  echo ""
+  echo "Comandos úteis:"
+  echo "  systemctl status $SERVICE_NAME      # Ver status"
+  echo "  systemctl restart $SERVICE_NAME     # Reiniciar"
+  echo "  tail -f $LOG_FILE                   # Ver logs"
+  echo ""
+  echo "🔐 Login do painel: ${ADMIN_USER} / ${ADMIN_PASS}"
+  echo "   Para trocar a senha depois: ./setup.sh password"
+  echo "   Para trocar a porta depois: ./setup.sh port <nova-porta>"
+}
+
+# Certificado do painel (o wildcard por subdomínio não é coberto aqui — cada
+# instância pede o seu cert quando é criada pelo dashboard).
+obter_certificado() {
+  local BASE_DOMAIN="$1" EMAIL="$2"
+  echo "🔒 Obtendo certificado SSL..."
+  # Sem --account, o certbot --non-interactive recusa-se a escolher quando o
+  # host já tem mais de uma conta registada ("Please choose an account") — foi o
+  # que parou esta instalação. A escolha é feita lendo os diretórios de contas
+  # (accounts/<servidor>/<caminho>/<conta>/regr.json): prefere a conta cujo
+  # "contact" contém o email informado; senão, a mais recente (maior "created").
+  # Sem nenhuma conta, o certbot cria a primeira e o -m volta a valer.
+  #
+  # O regr.json NÃO tem campo "email": o contacto vai em "contact": ["mailto:…"]
+  # (o que o `certbot accounts list` mostra como "Email"). Procurar por "email"
+  # nunca acertaria e o fallback "mais recente" mascarava o erro.
+  #
+  # Se a busca não achar nenhuma conta (path do certbot diferente), o instalador
+  # diz isso em vez de cair no -m e morrer de novo no "Please choose an account".
+  CERTBOT_ACCOUNT=""
+  # `find` em vez de glob com profundidade fixa: a profundidade real de
+  # /etc/letsencrypt/accounts varia entre versões do certbot, e um glob errado
+  # achava ZERO contas e caía no -m (o "Please choose an account" voltava).
+  CERTBOT_REGR_FILES=()
+  while IFS= read -r -d '' regr; do
+    CERTBOT_REGR_FILES+=("$regr")
+  done < <(find /etc/letsencrypt/accounts -name regr.json -print0 2>/dev/null)
+  CERTBOT_FOUND=${#CERTBOT_REGR_FILES[@]}
+  # ${array[@]:-} em vez de ${array[@]}: com set -u e array vazio, a expansão
+  # falha no bash antigo. Sem isto, host sem contas nem chegaria ao ramo de -m.
+  for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+    [ -n "$regr" ] || continue
+    if grep -qF "\"mailto:$EMAIL\"" "$regr" 2>/dev/null; then
+      CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
+      break
+    fi
+  done
+  if [ -z "$CERTBOT_ACCOUNT" ] && [ "$CERTBOT_FOUND" -gt 0 ]; then
+    latest_ts=""
+    for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+      [ -n "$regr" ] || continue
+      # grep -oE em vez de sed com .* guloso: o formato real do regr.json varia
+      # (pretty-printed, minificado, "created" aninhado) e o sed antigo não
+      # extraía nada de nenhum ficheiro real — foi o "nenhuma é utilizável".
+      ts=$(grep -oE '"created"[[:space:]]*:[[:space:]]*"[^"]+"' "$regr" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+      if [ -n "$ts" ] && [ "$ts" \> "$latest_ts" ]; then
+        latest_ts="$ts"
+        CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
+      fi
+    done
+  fi
+  if [ -z "$CERTBOT_ACCOUNT" ] && [ "$CERTBOT_FOUND" -gt 0 ]; then
+    # Nenhum `created` legível: a conta mais recente pelo mtime do regr.json
+    # (quando o certbot a criou), que não depende do formato do JSON.
+    latest_mtime=0
+    for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+      [ -n "$regr" ] || continue
+      mtime=$(stat -c %Y "$regr" 2>/dev/null || echo 0)
+      if [ "$mtime" -gt "$latest_mtime" ]; then
+        latest_mtime="$mtime"
+        CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
+      fi
+    done
+  fi
+  if [ -n "$CERTBOT_ACCOUNT" ]; then
+    echo "   Certbot: usando a conta já registada $CERTBOT_ACCOUNT ($CERTBOT_FOUND conta(s) no host)"
+    # A conta já tem email registado: -m só serviria para criar uma nova, e um
+    # email diferente do da conta faz o certbot recusar.
+    certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos --redirect --account "$CERTBOT_ACCOUNT"
+  elif [ "$CERTBOT_FOUND" -eq 0 ]; then
+    echo "   Certbot: nenhuma conta encontrada em /etc/letsencrypt/accounts/ — criando a primeira com -m $EMAIL"
+    certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
+  else
+    echo "   Certbot: contas encontradas, mas nenhuma é utilizável — diagnóstico:"
+    for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+      [ -n "$regr" ] || continue
+      echo "     $regr"
+      grep -oE '"(contact|created)"[[:space:]]*:[[:space:]]*(\[[^]]*\]|"[^"]*")' "$regr" 2>/dev/null | head -2 | sed 's/^/       /'
+    done
+    exit 1
+  fi
+}
+
+# ============================================================
+# port — troca a porta local (unit + nginx)
+# ============================================================
+do_port() {
+  local nova_porta=""
+  case "${1:-}" in
+    --*) echo "❌ Uso: ./setup.sh port <nova-porta>" >&2; return 1 ;;
+    *)   nova_porta="${1:-}" ;;
+  esac
+  if [ -z "$nova_porta" ] && [ -t 0 ]; then
+    echo "🔌 Nova porta do painel (atual: $(current_port 2>/dev/null || echo 'desconhecida'))"
+    echo "   Porta local onde o dashboard escuta (o nginx faz proxy para ela)."
+    echo "   O acesso de fora continua pelo domínio (80/443), não por esta porta."
+    while true; do
+      if ! read -r -p "   Nova porta: " nova_porta; then
+        echo
+        echo "❌ Entrada encerrada sem porta informada."
+        exit 1
+      fi
+      if valid_port "$nova_porta"; then break; fi
+      echo "   ✗ Porta inválida (1–65535, só números)."
+    done
+  fi
+  if ! valid_port "$nova_porta"; then
+    echo "❌ Porta inválida: \"$nova_porta\" (use um número entre 1 e 65535)"
+    return 1
+  fi
+
+  require_root
+  [ -f "$UNIT_FILE" ] || { echo "❌ Não instalado: unit não encontrado ($UNIT_FILE). Rode ./setup.sh install primeiro."; return 1; }
+  local atual
+  atual=$(current_port 2>/dev/null || echo "")
+  if [ "$atual" = "$nova_porta" ]; then
+    echo "   Porta já é $nova_porta — nada a fazer."
+    return 0
+  fi
+
+  # Porta ocupada por outro processo não é do nosso serviço: avisar, não
+  # atropelar. Só se o processo não for o próprio dashboard.
+  if command -v ss >/dev/null 2>&1 && ss -tlnp 2>/dev/null | grep -q ":$nova_porta "; then
+    echo "⚠️  Porta $nova_porta já está em uso por outro processo (ss):"
+    ss -tlnp 2>/dev/null | grep ":$nova_porta "
+    echo "   Use outra porta, ou pare o processo antes de trocar."
+    return 1
+  fi
+
+  echo "🔌 A trocar a porta $atual → $nova_porta..."
+  set_unit_env PORT "$nova_porta"
+
+  if [ -f "$NGINX_SITE" ]; then
+    if grep -qE 'proxy_pass http://localhost:[0-9]+;' "$NGINX_SITE"; then
+      sed -i "s|proxy_pass http://localhost:[0-9]*;|proxy_pass http://localhost:$nova_porta;|" "$NGINX_SITE"
+      echo "   proxy_pass do nginx atualizado."
+    else
+      echo "⚠️  Vhost $NGINX_SITE não tem proxy_pass http://localhost:<porta> — ajuste à mão."
+    fi
+    if ! nginx -t; then
+      echo "❌ nginx -t falhou — o unit já tem a porta nova, mas o nginx não foi recarregado."
+      echo "   Corrija $NGINX_SITE e rode 'systemctl reload nginx'."
+      return 1
+    fi
+    systemctl reload nginx
+    echo "   nginx recarregado."
+  else
+    echo "ℹ️  Sem vhost $NGINX_SITE — só o unit foi atualizado."
+  fi
+
+  systemctl daemon-reload
+  systemctl restart "$SERVICE_NAME"
+  sleep 1
+  if systemctl is-active --quiet "$SERVICE_NAME"; then
+    echo "✅ Painel rodando na porta $nova_porta."
+    local dominio
+    dominio=$(current_domain 2>/dev/null || echo "")
+    [ -n "$dominio" ] && echo "📍 https://$dominio"
+  else
+    echo "❌ Serviço não subiu após a troca. Verifique: journalctl -u $SERVICE_NAME -n 50"
+    return 1
+  fi
+}
+
+# ============================================================
+# password — troca a senha do painel
+# ============================================================
+do_password() {
+  local nova_senha="" admin_user=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --admin-pass)    nova_senha="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --admin-pass=*)  nova_senha="${1#*=}"; shift ;;
+      --admin-user)    admin_user="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --admin-user=*)  admin_user="${1#*=}"; shift ;;
+      --*) echo "❌ Opção desconhecida: $1 (use ./setup.sh password [--admin-pass <senha>])" >&2; return 1 ;;
+      *) echo "❌ Uso: ./setup.sh password [--admin-pass <senha>] [--admin-user <nome>]" >&2; return 1 ;;
+    esac
+  done
+
+  require_root
+  [ -f "$UNIT_FILE" ] || { echo "❌ Não instalado: unit não encontrado ($UNIT_FILE). Rode ./setup.sh install primeiro."; return 1; }
+
+  if [ -z "$admin_user" ]; then
+    admin_user=$(unit_env ADMIN_USER)
+    [ -n "$admin_user" ] || admin_user="admin"
+  fi
+  if ! valid_user "$admin_user"; then
+    echo "❌ Usuário inválido: \"$admin_user\""
+    return 1
+  fi
+
+  if [ -n "$nova_senha" ]; then
+    if ! valid_pass "$nova_senha"; then
+      echo "❌ Senha inválida: use 8+ caracteres, sem espaços nem dois-pontos."
+      return 1
+    fi
+  elif [ -t 0 ]; then
+    nova_senha=$(read_password_twice)
+  else
+    echo "❌ Sem terminal: passe --admin-pass <senha>."
+    return 1
+  fi
+
+  echo "🔑 A trocar a senha do usuário $admin_user..."
+  # 1. O banco é o que o login usa — atualiza primeiro. Se falhar, o unit
+  # já não serve de nada (o seed só corre na 1ª arranque), por isso o
+  # script para em vez de anunciar sucesso.
+  ADMIN_USER="$admin_user" update_password_in_db "$nova_senha" || {
+    echo "❌ Não consegui atualizar o banco — o unit não foi alterado."
+    return 1
+  }
+  # 2. O unit é a fonte da verdade para o próximo arranque (seed).
+  set_unit_env ADMIN_USER "$admin_user"
+  set_unit_env ADMIN_PASS "$nova_senha"
+  # 3. A referência .env fica coerente (o dashboard não a lê).
+  if [ -f "$APP_DIR/.env" ]; then
+    if grep -q '^ADMIN_PASS=' "$APP_DIR/.env"; then
+      sed -i "s|^ADMIN_PASS=.*|ADMIN_PASS=$nova_senha|" "$APP_DIR/.env"
+    fi
+    if grep -q '^ADMIN_USER=' "$APP_DIR/.env"; then
+      sed -i "s|^ADMIN_USER=.*|ADMIN_USER=$admin_user|" "$APP_DIR/.env"
+    fi
+  fi
+  systemctl daemon-reload
+  echo "✅ Senha atualizada (banco + unit). Sem necessidade de reiniciar o serviço."
+}
+
+# ============================================================
+# uninstall
+# ============================================================
+do_uninstall() {
+  local keep_data=0 purge_certs=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep-data)   keep_data=1; shift ;;
+      --purge-certs) purge_certs=1; shift ;;
+      --yes|-y)      shift ;;
+      --help|-h)     usage_uninstall; return 0 ;;
+      *) echo "❌ Opção desconhecida: $1" >&2; return 1 ;;
+    esac
+  done
+
+  require_root
+
+  # Só remove o que o setup.sh instalou: unit, vhost raiz, /opt e o log.
+  # Docker/Node/nginx/certbot e as contas do Let's Encrypt ficam.
+  echo "🗑️  Desinstalando $SERVICE_NAME..."
+  # Ler o domínio ANTES de remover unit/vhost — --purge-certs depende dele.
+  local dominio=""
+  dominio=$(current_domain 2>/dev/null || echo "")
+
+  if [ -f "$UNIT_FILE" ]; then
+    systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+    systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+    rm -f "$UNIT_FILE"
+    systemctl daemon-reload
+    echo "   Serviço parado e unit removido."
+  else
+    echo "ℹ️  Unit não encontrado — já desinstalado?"
+  fi
+  if [ -f "$NGINX_SITE" ]; then
+    rm -f "$NGINX_SITE" "/etc/nginx/sites-enabled/dashboard"
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx || echo "⚠️  nginx -t falhou — verifique a configuração à mão."
+    echo "   Vhost do painel removido."
+  fi
+  pkill -f "$APP_DIR.*node src/server.js" 2>/dev/null || true
+
+  if [ -d "$APP_DIR" ]; then
+    if [ "$keep_data" = "1" ] && [ -d "$APP_DIR/data" ]; then
+      # Guardar o banco e os dados fora de /opt, para um reinstall não
+      # herdar um banco velho sem saber.
+      local destino="${UNINSTALL_BACKUP_DIR:-/root}/${SERVICE_NAME}-data-$(date +%Y%m%d-%H%M%S)"
+      cp -a "$APP_DIR/data" "$destino"
+      echo "   Dados guardados em $destino"
+    fi
+    rm -rf "$APP_DIR"
+    echo "   $APP_DIR removido."
+  fi
+  rm -f "$LOG_FILE"
+
+  if [ "$purge_certs" = "1" ]; then
+    if [ -n "$dominio" ] && command -v certbot >/dev/null 2>&1; then
+      certbot delete --cert-name "$dominio" --non-interactive 2>/dev/null || \
+        echo "ℹ️  Sem certificado para $dominio (ou já removido)."
+    else
+      echo "ℹ️  Domínio desconhecido — certificados não removidos."
+    fi
+    echo "   Certificados do painel removidos (contas do Let's Encrypt mantidas)."
+  fi
+
+  echo "✅ Desinstalado. Docker, Node, nginx e certbot do host continuam instalados."
+  echo "   Para voltar: ./setup.sh install"
+}
+
+usage_uninstall() {
+  cat <<'USO'
+Uso: ./setup.sh uninstall [--keep-data] [--purge-certs]
+
+  --keep-data    Copia $APP_DIR/data para /root/<serviço>-data-<timestamp>
+                 antes de apagar /opt/chrome-vpn-dashboard.
+  --purge-certs  Remove o certificado do domínio do painel (certbot delete).
+                 As contas do Let's Encrypt ficam intactas.
+
+Sem opções, apaga /opt/chrome-vpn-dashboard (incluindo data/) e o log.
+USO
+}
+
+# ============================================================
+# status
+# ============================================================
+do_status() {
+  local porta dominio
+  porta=$(current_port 2>/dev/null || echo "—")
+  dominio=$(current_domain 2>/dev/null || echo "—")
+  echo "Chrome VPN Dashboard"
+  echo "  Serviço : $SERVICE_NAME"
+  echo "  Porta   : $porta"
+  echo "  Domínio : $dominio"
+  echo "  App     : $APP_DIR $([ -d "$APP_DIR" ] && echo '(existe)' || echo '(não instalado)')"
+  if [ -f "$UNIT_FILE" ]; then
+    echo "  Unit    : $(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo 'inativo')"
+    echo "  Email   : $(unit_env CERTBOT_EMAIL 2>/dev/null || echo '—')"
+    echo "  Login   : $(unit_env ADMIN_USER 2>/dev/null || echo '—') (senha oculta)"
+  else
+    echo "  Unit    : não instalado"
+  fi
+  if command -v nginx >/dev/null 2>&1; then
+    echo "  Nginx   : $(systemctl is-active nginx 2>/dev/null || echo 'inativo')"
+  fi
+}
+
+# ============================================================
+# Despacho
+# ============================================================
+usage() {
+  cat <<'USO'
+Uso: ./setup.sh <ação> [opções]
+
+Ações:
+  install      Instala/atualiza o painel (Node, Docker, npm, systemd,
+               nginx, Let's Encrypt e swap).
+               ./setup.sh install --domain exemplo.com --port 8080 --email eu@exemplo.com --yes
+  uninstall    Para e remove o serviço, o vhost e /opt/chrome-vpn-dashboard.
+               ./setup.sh uninstall [--keep-data] [--purge-certs]
+  port         Troca a porta local do painel (unit + nginx).
+               ./setup.sh port 8080
+  password     Troca a senha do painel (banco + unit).
+               ./setup.sh password [--admin-pass <senha>] [--admin-user <nome>]
+  status       Mostra unit, porta, domínio e estado do nginx.
+
+Sem ação, imprime esta ajuda.
+USO
+}
+
+case "${1:-}" in
+  install)   shift; do_install "$@" ;;
+  uninstall) shift; do_uninstall "$@" ;;
+  port)      shift; do_port "$@" ;;
+  password)  shift; do_password "$@" ;;
+  status)    shift; do_status "$@" ;;
+  --help|-h|help) usage ;;
+  "")        usage; exit 1 ;;
+  *)         echo "❌ Ação desconhecida: $1" >&2; usage >&2; exit 1 ;;
+esac
