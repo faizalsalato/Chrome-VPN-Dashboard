@@ -51,7 +51,15 @@ class ProfileFingerprintService {
     let fingerprint = current;
     let changed = false;
 
-    if (hasLocation && (!current || !this.sameLocation(current.geo, location))) {
+    // Perfis criados antes do sorteio de plataforma não têm `platform` (a
+    // identidade vinha sempre do Linux). Gerar de novo a partir do MESMO seed
+    // devolve a plataforma sorteada para esse seed, coerente com a UA e os
+    // Client Hints — e o `changed` faz o container ser recriado com as novas
+    // flags. Perfis com plataforma já sorteada nunca são tocados.
+    if (!current || !current.platform) {
+      fingerprint = fingerprintService.generate(seed, location || current && current.geo);
+      changed = true;
+    } else if (hasLocation && !this.sameLocation(current.geo, location)) {
       fingerprint = current
         ? fingerprintService.relocate(current, location)
         : fingerprintService.generate(seed, location);

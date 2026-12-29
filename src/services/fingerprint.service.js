@@ -43,9 +43,9 @@ const PLATFORMS = [
   { ua: 'Windows NT 10.0; Win64; x64', platform: 'Win32', vendor: 'Google Inc.' },
   { ua: 'Macintosh; Intel Mac OS X 10_15_7', platform: 'MacIntel', vendor: 'Apple Computer, Inc.' }
 ];
-// Plataforma padrão do gerador: Linux, porque é o que o binário É. A identidade
-// só é coerente quando o perfil não mente sobre o sistema.
-const DEFAULT_PLATFORM = PLATFORMS[0];
+// Sem DEFAULT_PLATFORM: o sorteio por seed escolhe a plataforma (ver `generate`).
+// `PLATFORMS` continua a lista completa, com Linux no primeiro lugar por
+// convenção de leitura, não por default.
 // Resolução única: a de um notebook comum (1366x768), que é o que o usuário vê
 // na tela — o X do container nasce nesse tamanho, igual ao que o perfil anuncia
 // nas flags `--fingerprint-screen-*`. 1536x864 e 1280x720 ficaram de fora por
@@ -110,7 +110,17 @@ class FingerprintService {
     const rnd = this._mulberry32(this._hash(String(seed)));
     const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 
-    const platformInfo = DEFAULT_PLATFORM;
+    // A plataforma é SORTEADA pelo seed, como a GPU e a tela: cada instância
+    // nasce Windows, macOS ou Linux, e a identidade é coerente porque o
+    // UA/navigator.platform/clientHints saem todos do MESMO `platformInfo`.
+    // O CloakBrowser lê só o `platform` e o manda como `--fingerprint-platform`
+    // (ver cloakbrowser.service) — com o sorteio, ele deixa de sempre aparecer
+    // como Linux. Nos outros navegadores a extensão aplica os três juntos, então
+    // o whoer não vê contradição de plataforma (o que derrubava o score antes
+    // era persona Windows com Sec-CH-UA-Platform real do binário Linux — mas
+    // isso só mordia quando o painel mentia sobre a plataforma; o MITM e a
+    // extensão mantêm os cabeçalhos alinhados).
+    const platformInfo = pick(PLATFORMS);
     const [width, height] = pick(SCREENS);
     const gpu = pick(GPUS);
     // Versão REAL do binário instalado: o Chrome anuncia a própria versão nos
