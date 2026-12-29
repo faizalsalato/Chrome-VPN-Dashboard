@@ -495,46 +495,56 @@ echo "🔒 Obtendo certificado SSL..."
 # Sem --account, o certbot --non-interactive recusa-se a escolher quando o
 # host já tem mais de uma conta registada ("Please choose an account") — foi o
 # que parou esta instalação. A escolha é feita lendo os diretórios de contas
-# (accounts/<servidor>/<caminho>/<conta>/regr.json), sem depender do formato
-# humano do `certbot accounts list`: prefere a conta cujo "contact" contém o
-# email informado; senão, a mais recente (maior "created"). Sem nenhuma conta,
-# o certbot cria a primeira e o -m volta a valer.
+# (accounts/<servidor>/<caminho>/<conta>/regr.json): prefere a conta cujo
+# "contact" contém o email informado; senão, a mais recente (maior "created").
+# Sem nenhuma conta, o certbot cria a primeira e o -m volta a valer.
 #
 # O regr.json NÃO tem campo "email": o contacto vai em "contact": ["mailto:…"]
 # (o que o `certbot accounts list` mostra como "Email"). Procurar por "email"
 # nunca acertaria e o fallback "mais recente" mascarava o erro.
+#
+# Se a busca não achar nenhuma conta (path do certbot diferente), o instalador
+# diz isso em vez de cair no -m e morrer de novo no "Please choose an account".
 CERTBOT_ACCOUNT=""
-# accounts/<servidor>/<caminho>/<conta>/regr.json: são TRÊS níveis abaixo de
-# accounts/ (o glob de dois níveis parava no <caminho>, sem regr.json).
-for acct_dir in /etc/letsencrypt/accounts/*/*/*/; do
-  [ -d "$acct_dir" ] || continue
-  regr="$acct_dir/regr.json"
-  [ -f "$regr" ] || continue
-  if grep -qF "\"mailto:$EMAIL\"" "$regr"; then
-    CERTBOT_ACCOUNT=$(basename "$acct_dir")
+# `find` em vez de glob com profundidade fixa: a profundidade real de
+# /etc/letsencrypt/accounts varia entre versões do certbot, e um glob errado
+# achava ZERO contas e caía no -m (o "Please choose an account" voltava).
+CERTBOT_REGR_FILES=()
+while IFS= read -r -d '' regr; do
+  CERTBOT_REGR_FILES+=("$regr")
+done < <(find /etc/letsencrypt/accounts -name regr.json -print0 2>/dev/null)
+CERTBOT_FOUND=${#CERTBOT_REGR_FILES[@]}
+# ${array[@]:-} em vez de ${array[@]}: com set -u e array vazio, a expansão
+# falha no bash antigo. Sem isto, host sem contas nem chegaria ao ramo de -m.
+for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+  [ -n "$regr" ] || continue
+  if grep -qF "\"mailto:$EMAIL\"" "$regr" 2>/dev/null; then
+    CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
     break
   fi
 done
-if [ -z "$CERTBOT_ACCOUNT" ]; then
+if [ -z "$CERTBOT_ACCOUNT" ] && [ "$CERTBOT_FOUND" -gt 0 ]; then
   latest_ts=""
-  for acct_dir in /etc/letsencrypt/accounts/*/*/*/; do
-    [ -d "$acct_dir" ] || continue
-    regr="$acct_dir/regr.json"
-    [ -f "$regr" ] || continue
-    ts=$(sed -n 's/.*"created": *"\([^"]*\)".*/\1/p' "$regr" | head -1)
+  for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+    [ -n "$regr" ] || continue
+    ts=$(sed -n 's/.*"created": *"\([^"]*\)".*/\1/p' "$regr" 2>/dev/null | head -1)
     if [ -n "$ts" ] && [ "$ts" \> "$latest_ts" ]; then
       latest_ts="$ts"
-      CERTBOT_ACCOUNT=$(basename "$acct_dir")
+      CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
     fi
   done
 fi
 if [ -n "$CERTBOT_ACCOUNT" ]; then
-  echo "   Certbot: usando a conta já registada $CERTBOT_ACCOUNT"
+  echo "   Certbot: usando a conta já registada $CERTBOT_ACCOUNT ($CERTBOT_FOUND conta(s) no host)"
   # A conta já tem email registado: -m só serviria para criar uma nova, e um
   # email diferente do da conta faz o certbot recusar.
   certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos --redirect --account "$CERTBOT_ACCOUNT"
-else
+elif [ "$CERTBOT_FOUND" -eq 0 ]; then
+  echo "   Certbot: nenhuma conta encontrada em /etc/letsencrypt/accounts/ — criando a primeira com -m $EMAIL"
   certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
+else
+  echo "   Certbot: contas encontradas, mas nenhuma é utilizável — verifique /etc/letsencrypt/accounts/"
+  exit 1
 fi
 
 # 4. MEMORIA SWAP (uma vez: repetir o install não recria o ficheiro)
