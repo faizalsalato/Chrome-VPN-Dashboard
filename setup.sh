@@ -416,7 +416,11 @@ NGINX_ENABLED=true
 PROXY_INJECTOR_BASE_PORT=$PROXY_INJECTOR_BASE_PORT
 CERTBOT_EMAIL=$EMAIL
 # CloakBrowser (antidetect). Imagem oficial + imagem derivada local com
-# KasmVNC e áudio (ver deploy/browser-image/).
+# KasmVNC e áudio (ver deploy/browser-image/). A FREE usa a imagem ANTIGA
+# (v146 / tag 0.5.12) — o binário vem dentro e não pede chave; o :latest é
+# a imagem nova, que baixa o binário no primeiro arranque e exige chave.
+CLOAKBROWSER_IMAGE_FREE=cloakhq/cloakbrowser:0.5.12
+CLOAKBROWSER_IMAGE_PRO=cloakhq/cloakbrowser:latest
 CLOAKBROWSER_IMAGE=cloakhq/cloakbrowser:latest
 BROWSER_IMAGE=chrome-vpn-dashboard-browser:latest
 KASM_PORT=9225
@@ -460,6 +464,8 @@ Environment=NGINX_ENABLED=true
 Environment=PROXY_INJECTOR_BASE_PORT=$PROXY_INJECTOR_BASE_PORT
 Environment=CERTBOT_EMAIL=$EMAIL
 # CloakBrowser / KasmVNC (tela + áudio) e envio de ficheiros
+Environment=CLOAKBROWSER_IMAGE_FREE=cloakhq/cloakbrowser:0.5.12
+Environment=CLOAKBROWSER_IMAGE_PRO=cloakhq/cloakbrowser:latest
 Environment=CLOAKBROWSER_IMAGE=cloakhq/cloakbrowser:latest
 Environment=BROWSER_IMAGE=chrome-vpn-dashboard-browser:latest
 Environment=KASM_PORT=9225
@@ -711,8 +717,12 @@ install_browsers() {
     return 1
   fi
 
-  # Os defaults espelham o que o unit/systemd carrega (ver do_install).
-  local cloak_img="${CLOAKBROWSER_IMAGE:-cloakhq/cloakbrowser:latest}"
+  # Os defaults espelham o que o unit/systemd carrega (ver do_install). A
+  # free é a imagem ANTIGA (v146 / 0.5.12, binário dentro, sem chave) — o
+  # `baseImage('free')` do serviço já usa essa tag por defeito, mas passá-la
+  # aqui deixa o build explícito mesmo com o `CLOAKBROWSER_IMAGE=:latest`
+  # no ambiente herdado do shell.
+  local cloak_img="${CLOAKBROWSER_IMAGE_FREE:-cloakhq/cloakbrowser:0.5.12}"
   local chromium_img="${CHROMIUM_BASE_IMAGE:-lscr.io/linuxserver/chromium:latest}"
   local browser_img="${BROWSER_IMAGE:-chrome-vpn-dashboard-browser:latest}"
   local chromium_derived="${CHROMIUM_IMAGE:-chrome-vpn-dashboard-chromium:latest}"
@@ -726,7 +736,7 @@ install_browsers() {
   # por aqui com `--all`. `--` não resolve: desloca o argv[1] e a lista
   # viraria undefined.
   resultado=$(cd "$app_src" && SETUP_BROWSERS="${browsers_list:---all}" \
-    CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
+    CLOAKBROWSER_IMAGE_FREE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
     BROWSER_IMAGE="$browser_img" CHROMIUM_IMAGE="$chromium_derived" \
     node -e '
       const catalog = require("./src/services/browser-catalog.service");

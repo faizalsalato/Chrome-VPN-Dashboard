@@ -25,6 +25,11 @@ const docker = new Docker({ socketPath: '/var/run/docker.sock' });
 
 const START_TIMEOUT = 30000;
 const STOP_TIMEOUT = 15000;
+// Tempo que `start()` recebe para devolver antes de conferirmos o estado.
+// O `container.start()` resolve logo depois do `docker start` — ele não espera
+// o processo do container: um binário que morre no arranque (ex.: `exec` de um
+// caminho que não existe) só aparece no `State`/`RestartCount` do `inspect`.
+const START_VERIFY_DELAY_MS = 3000;
 
 function normalizeType(config) {
   return config.type === 'proxy' ? 'proxy' : 'vpn';
@@ -401,9 +406,24 @@ class DockerService {
 
     const chrome = docker.getContainer(`chrome${id}`);
     const chromeInfo = await chrome.inspect();
-    if (!chromeInfo.State.Running) {
-      await this._startWithTimeout(chrome, START_TIMEOUT);
-    }
+    if (chromeInfo.State.Running) return;
+    await this._startWithTimeout(chrome, START_TIMEOUT);
+    // `container.start()` só diz que o Docker aceitou a ordem — um processo
+    // que morre no arranque (binário ausente, etc.) ainda devolve sucesso
+    // aqui. Confere o `State` depois de um intervalo: se o container já
+    // saiu, a falha é real e tem de subir, não virar "iniciado" na tela.
+    await this._sleep(START_VERIFY_DELAY_MS);
+    const after = await chrome.inspect();
+    if (after.State.Running) return;
+    const err = new Error(
+      `chrome${id} não ficou em execução (state=${after.State.Status}` +
+        (typeof after.State.ExitCode === 'number' ? `, exit=${after.State.ExitCode}` : '') +
+        (after.RestartCount ? `, restarts=${after.RestartCount}` : '') + `). ` +
+        `Verifique com "docker logs chrome${id}".`
+    );
+    err.containerState = after.State;
+    err.restartCount = after.RestartCount;
+    throw err;
   }
 
   async stopInstance(id) {
