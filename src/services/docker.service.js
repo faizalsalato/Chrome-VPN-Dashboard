@@ -405,7 +405,17 @@ class DockerService {
     await this.startVpnContainer(id);
 
     const chrome = docker.getContainer(`chrome${id}`);
-    const chromeInfo = await chrome.inspect();
+    let chromeInfo;
+    try {
+      chromeInfo = await chrome.inspect();
+    } catch (err) {
+      if (err.statusCode === 404) {
+        throw new Error(
+          `chrome${id} não existe. Crie a instância primeiro (a criação garante a imagem e o container).`
+        );
+      }
+      throw err;
+    }
     if (chromeInfo.State.Running) return;
     await this._startWithTimeout(chrome, START_TIMEOUT);
     // `container.start()` só diz que o Docker aceitou a ordem — um processo
