@@ -127,9 +127,28 @@ describe('firefox.service — politica gerida', () => {
     expect(p.policies.Preferences['intl.locale.requested'].Status).toBe('locked');
   });
 
-  it('sem idioma no perfil, nao inventa Preferencia', () => {
+  it('sem idioma no perfil, nao inventa Preferencia de idioma', () => {
     const p = firefox.policy(baseConfig({ fingerprint: { timezone: 'Etc/UTC' } }));
-    expect(p.policies.Preferences).toBeUndefined();
+    expect(p.policies.Preferences['intl.locale.requested']).toBeUndefined();
+  });
+
+  // O WebRTC nao obedece ao proxy por default: abre UDP direto do container e
+  // o whoer.net ve o IP do servidor. As tres chaves travadas forcam o ICE por
+  // proxy e so relay UDP, mesmo sem idioma no perfil.
+  it('WebRTC vai so por proxy (ICE proxy_only, default_address_only, relay)', () => {
+    const p = firefox.policy(baseConfig());
+    expect(p.policies.Preferences['media.peerconnection.ice.proxy_only'])
+      .toEqual({ Value: true, Status: 'locked' });
+    expect(p.policies.Preferences['media.peerconnection.ice.default_address_only'])
+      .toEqual({ Value: true, Status: 'locked' });
+    expect(p.policies.Preferences['media.peerconnection.ice.transport_policy'])
+      .toEqual({ Value: 'relay', Status: 'locked' });
+  });
+
+  it('WebRTC travado mesmo sem idioma e no modo VPN', () => {
+    const p = firefox.policy(baseConfig({ type: 'vpn', proxy: null, fingerprint: { timezone: 'Etc/UTC' } }));
+    expect(p.policies.Preferences['media.peerconnection.ice.proxy_only'].Value).toBe(true);
+    expect(p.policies.Preferences['media.peerconnection.ice.transport_policy'].Value).toBe('relay');
   });
 
   it('pagina inicial e a mesma das outras imagens', () => {

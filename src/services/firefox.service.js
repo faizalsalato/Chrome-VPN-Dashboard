@@ -130,6 +130,21 @@ class FirefoxService {
       };
     }
 
+    // WebRTC: o Firefox nao le flags do Chromium. Sem isto o WebRTC abre UDP
+    // direto do container e o whoer.net ve o IP do servidor, nao o do proxy/VPN
+    // (o mesmo vazamento que as flags do Chromium fecham nos outros navegadores).
+    //   media.peerconnection.ice.proxy_only: todo o ICE/UDP vai pelo proxy.
+    //   media.peerconnection.ice.default_address_only: so anuncia o IP ja
+    //     resolvido pelo proxy, sem varrer interfaces do container.
+    //   media.peerconnection.ice.transport_policy=relay: so relay UDP (o
+    //     Chromium usa --force-webrtc-udp-relay; aqui e a chave equivalente).
+    // Travadas: se a pagina alterasse a preferencia, o vazamento voltava.
+    policy.policies.Preferences = Object.assign({}, policy.policies.Preferences, {
+      'media.peerconnection.ice.proxy_only': { Value: true, Status: 'locked' },
+      'media.peerconnection.ice.default_address_only': { Value: true, Status: 'locked' },
+      'media.peerconnection.ice.transport_policy': { Value: 'relay', Status: 'locked' }
+    });
+
     // Proxy so quando a instancia e do tipo proxy: no modo VPN quem roteia e o
     // gluetun (namespace de rede), e configurar proxy ali seria contradicao.
     if (config.type === 'proxy') {
