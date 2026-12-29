@@ -77,15 +77,13 @@ const SEED_MIN = 10000;
 const SEED_MAX = 99999;
 // Perfil persistente (cookies/login) montado neste caminho por um volume.
 const PROFILE_DIR = '/profile';
-// Binário do CloakBrowser (o wrapper o baixa para `~/.cloakbrowser`, que é
-// `/root/.cloakbrowser` como root). A imagem oficial já NÃO vem com o binário
-// dentro: o Dockerfile do upstream diz "No binary in the image: it downloads
-// on first launch". Sem chave válida, `cloakbrowser install` nem chega a
-// baixar — o `exec` antigo apontava para um caminho que não existia e o
-// container morria no arranque, com `startInstance` relatando sucesso.
-// O glob cobre as duas formas do diretório: `chromium-<versão>` (antiga) e
-// `chromium-<versão>-pro` (a que o wrapper grava hoje, ver `get_binary_dir`
-// em cloakbrowser/config.py do upstream).
+// Binário do CloakBrowser. Na edição FREE (imagem antiga, v146 / tag 0.5.12)
+// ele já vem dentro da imagem — `/root/.cloakbrowser/chromium-*/chrome` —
+// e não pede chave nenhuma. Na edição nova, o upstream não embute mais o
+// binário: o Dockerfile diz "No binary in the image: it downloads on first
+// launch" e o `cloakbrowser install` o baixa (com chave) para
+// `~/.cloakbrowser/chromium-<versão>-pro/chrome` — por isso o glob cobre
+// as duas formas do diretório.
 const CHROME_BINARY = '/root/.cloakbrowser/chromium-*/chrome';
 // Cache do binário MAIS RECENTE, usado pela edição "nova" (com licença).
 //
@@ -167,21 +165,22 @@ class CloakBrowserService {
   /**
    * Imagem oficial (base) de cada edição.
    *
-   * O binário ANTIGO continua livre, sem chave; o NOVO pede a chave para passar
-   * de uma sessão em paralelo (no modo grátis ele aceita só uma). Cada edição
-   * aceita uma tag fixa por env — é assim que se trava a versão sem mexer no
-   * código:
+   * A FREE é a imagem ANTIGA (v146, tag 0.5.12): o binário vem dentro e não
+   * pede chave nenhuma — é o default, porque é a única que sobe sem licença.
+   * A PRO é a imagem nova (`:latest`), que baixa o binário no primeiro
+   * arranque e exige a chave. Cada edição aceita uma tag fixa por env:
    *   CLOAKBROWSER_IMAGE_FREE=cloakhq/cloakbrowser:0.5.12
    *   CLOAKBROWSER_IMAGE_PRO=cloakhq/cloakbrowser:latest
-   * Sem elas, as duas usam CLOAKBROWSER_IMAGE (o comportamento de sempre) e a
-   * diferença entre as edições fica só na chave.
+   * Sem a variável da edição, a free cai na 0.5.12 e a Pro no `:latest`
+   * (nunca a free em `:latest` — isso faria o container morrer sem binário).
    */
   baseImage(edition) {
-    const name = this.editionOf(edition) === 'pro'
-      ? 'CLOAKBROWSER_IMAGE_PRO'
-      : 'CLOAKBROWSER_IMAGE_FREE';
+    const pro = this.editionOf(edition) === 'pro';
+    const name = pro ? 'CLOAKBROWSER_IMAGE_PRO' : 'CLOAKBROWSER_IMAGE_FREE';
     const configured = String(process.env[name] || '').trim();
-    return configured || browserImage.baseImage();
+    if (configured) return configured;
+    if (!pro) return 'cloakhq/cloakbrowser:0.5.12';
+    return browserImage.baseImage();
   }
 
   /**
@@ -398,7 +397,7 @@ class CloakBrowserService {
   /**
    * Passo que garante o binário MAIS RECENTE (só na edição "nova").
    *
-   * A imagem NÃO traz o binário publicado quando ela foi construída — o
+   * A imagem nova NÃO traz o binário publicado quando ela foi construída — o
    * upstream baixa-o no primeiro arranque, com a chave. A licença Pro vale
    * para o binário mais recente, que o wrapper baixa com a chave. O download
    * acontece uma vez (o cache está num volume) e, se falhar — chave inválida,
@@ -416,22 +415,20 @@ class CloakBrowserService {
   }
 
   /**
-   * Passo que garante o binário SEM chave: o `cloakbrowser install` é o único
-   * caminho que o wrapper tem para baixar (a imagem já não traz o binário), e
-   * sem chave válida ele falha com "No CloakBrowser license key". Sem este
-   * passo, o `exec` do comando apontava para um caminho que não existia e o
-   * container morria no arranque. Com chave grátis (ou Pro) o download entra
-   * em `/root/.cloakbrowser/chromium-*-pro/chrome` e o arranque segue.
+   * Passo que garante o binário da edição FREE — a imagem ANTIGA (v146, tag
+   * 0.5.12), que vem com o binário dentro e NÃO pede chave. É só confirmar que
+   * ele existe antes do `exec`: se a imagem for a nova, o binário não está
+   * lá e este passo faz o arranque falhar com mensagem clara em vez de
+   * arrancar e morrer num caminho que não existe.
    *
-   * `CLOAKBROWSER_CACHE_DIR` NÃO é posto aqui de propósito: sem ele o wrapper
-   * usa o cache default (`~/.cloakbrowser`), que é onde o `exec` procura.
+   * NÃO roda `cloakbrowser install` aqui: esse comando é do modelo novo
+   * (chave obrigatória, download para `chromium-*-pro`) e, na imagem antiga,
+   * só falharia e esconderia o binário que já está na imagem.
    */
   ensureBinaryCommand() {
     return [
-      `cloakbrowser install >/tmp/cloak-install.log 2>&1` +
-        ` || echo "[WARN] install do binario falhou (ver /tmp/cloak-install.log)"`,
       `CLOAK_BIN=$(ls -d ${CHROME_BINARY} 2>/dev/null | sort -V | tail -1)`,
-      `[ -x "$CLOAK_BIN" ] || { echo "[ERROR] binario do CloakBrowser nao encontrado em ${CHROME_BINARY}" >&2; exit 1; }`,
+      `[ -x "$CLOAK_BIN" ] || { echo "[ERROR] binario do CloakBrowser nao encontrado em ${CHROME_BINARY} (a imagem free precisa ser a antiga, v146 / tag 0.5.12)" >&2; exit 1; }`,
       `echo "[INFO] binario do CloakBrowser: $CLOAK_BIN"`
     ].join('\n');
   }
@@ -452,10 +449,9 @@ class CloakBrowserService {
     const pro = this.editionOf(config) === 'pro';
     const parts = [
       'exec',
-      // Ambas as edições passam pelo `$CLOAK_BIN`: o binário NÃO vem na imagem
-      // (o upstream o baixa no primeiro arranque, com a chave), então o caminho
-      // só existe depois do passo de install. Sem ele, o glob antigo expandia
-      // para o literal `/root/.cloakbrowser/chromium-*/chrome` e o `exec` morria.
+      // Ambas as edições passam pelo `$CLOAK_BIN` (resolvido pelo passo
+      // anterior): a free lê o binário já dentro da imagem antiga, a Pro
+      // o que o `cloakbrowser install` baixou para o cache partilhado.
       '"$CLOAK_BIN"',
       '--no-sandbox',
       // Esconde o infobar amarelo "You are using an unsupported command-line
@@ -487,8 +483,8 @@ class CloakBrowserService {
       HOME_URL
     ];
     const steps = [this.routerCommand(), this.policyCommand()];
-    // Ambas as edições precisam do binário baixado antes de arrancar: a Pro
-    // usa o cache partilhado, a free o cache default da imagem.
+    // A Pro baixa o binário com a chave (cache partilhado); a free só
+    // confirma o binário que já vem na imagem antiga (v146, sem chave).
     steps.push(pro ? this.installCommand() : this.ensureBinaryCommand());
     steps.push(parts.join(' '));
     return ['/bin/sh', '-lc', steps.join('\n')];
