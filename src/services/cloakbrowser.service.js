@@ -315,6 +315,16 @@ class CloakBrowserService {
       if (proxy) flags.push(`--proxy-server=${proxy}`);
     }
 
+    // DNS atrás de proxy: `--proxy-server` só cobre TCP e o DNS continua a
+    // resolver na rede do servidor. `--fingerprint-transparent-proxy` resolve
+    // os nomes por DNS-over-HTTPS através do proxy (Cloudflare por padrão),
+    // então o resolver visto pelos sites é o do país de saída, não o do
+    // servidor. Sem proxy (VPN) não há o que tornar transparente: o túnel já
+    // leva o DNS — e a flag só é válida junto com `--proxy-server`.
+    if (config && config.type === 'proxy' && this.proxyUrl(config.proxy)) {
+      flags.push('--fingerprint-transparent-proxy');
+    }
+
     // WebRTC atrás de proxy: `--proxy-server` só cobre o HTTP. Sem isto o
     // WebRTC abre UDP direto do container e revela o IP real (do servidor),
     // não o do proxy — o que o whoer.net marca como "IP addresses different".

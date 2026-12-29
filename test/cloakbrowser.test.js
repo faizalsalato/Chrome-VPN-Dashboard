@@ -199,6 +199,20 @@ describe('comando do container (Chrome com janela no X do container)', () => {
     expect(commandLine(proxyConfig())).toContain('--proxy-server=http://brd.superproxy.io:44445');
   });
 
+  it('no modo proxy liga o DNS transparente (DoH pelo proxy)', () => {
+    // Sem isto o DNS resolve na rede do servidor: o DNS leak test denuncia
+    // o país do servidor mesmo com o WebRTC mascarado.
+    expect(commandLine(proxyConfig())).toContain('--fingerprint-transparent-proxy');
+  });
+
+  it('no modo VPN não liga o DNS transparente (o túnel já leva o DNS)', () => {
+    expect(commandLine({ type: 'vpn', fingerprint: FINGERPRINT })).not.toContain('--fingerprint-transparent-proxy');
+  });
+
+  it('sem URL de proxy não liga o DNS transparente (a flag exige --proxy-server)', () => {
+    expect(commandLine({ type: 'proxy', fingerprint: FINGERPRINT })).not.toContain('--fingerprint-transparent-proxy');
+  });
+
   it('credenciais do proxy vão inline e codificadas', () => {
     const line = commandLine(proxyConfig({
       proxy: { host: 'p.example', port: 8080, scheme: 'https', auth: true, user: 'u@x', pass: 'p:a/ss' }
