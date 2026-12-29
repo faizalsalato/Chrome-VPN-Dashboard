@@ -315,6 +315,15 @@ class CloakBrowserService {
       if (proxy) flags.push(`--proxy-server=${proxy}`);
     }
 
+    // WebRTC atrás de proxy: `--proxy-server` só cobre o HTTP. Sem isto o
+    // WebRTC abre UDP direto do container e revela o IP real (do servidor),
+    // não o do proxy — o que o whoer.net marca como "IP addresses different".
+    // `disable_non_proxied_udp` força todo o UDP por proxy; o relay UDP só é
+    // permitido porque atrás de SOCKS5 ele sai pelo proxy. Sem proxy (VPN)
+    // as flags são inofensivas: todo o tráfego já sai pelo túnel.
+    flags.push('--webrtc-ip-handling-policy=disable_non_proxied_udp');
+    flags.push('--force-webrtc-udp-relay');
+
     return flags;
   }
 

@@ -33,7 +33,13 @@ const FIREFOX_IMAGE = 'lscr.io/linuxserver/firefox:latest';
 // por VNC, timers em segundo plano e pintura fora de tela não mudam o que o
 // usuário vê — e continuam liberados quando a página ganha foco (com a aba em
 // primeiro plano o navegador despausa por conta própria).
-const BASE_CLI = '--no-sandbox --disable-gpu --disable-dev-shm-usage --ignore-gpu-blocklist --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding';
+// WebRTC: o HTTP via proxy não isola o UDP do WebRTC. Sem estas duas flags o
+// navegador abre UDP direto do container e o whoer.net mostra o IP real (o do
+// servidor/Docker), não o do proxy. `--webrtc-ip-handling-policy=disable_non_proxied_udp`
+// força todo o UDP por proxy; `--force-webrtc-udp-relay` só permite relay UDP
+// (que o Chrome só usa atrás de SOCKS5, então o IP do relay é o do proxy).
+// Sem proxy (VPN/gluetun) as flags são inofensivas: todo o tráfego já sai pelo túnel.
+const BASE_CLI = '--no-sandbox --disable-gpu --disable-dev-shm-usage --ignore-gpu-blocklist --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --webrtc-ip-handling-policy=disable_non_proxied_udp --force-webrtc-udp-relay';
 // Caminho da extensão de fingerprint dentro do container (bate com o
 // EXT_SUBDIR do fingerprint.service — há teste garantindo a igualdade).
 const EXTENSION_CONTAINER_PATH = '/config/fp-extension';
