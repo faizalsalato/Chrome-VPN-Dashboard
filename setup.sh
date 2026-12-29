@@ -26,6 +26,9 @@ set -e
 # --- Constantes do projeto (sobrescrevíveis por ambiente) ----------
 SERVICE_NAME="${SERVICE_NAME:-chrome-vpn-dashboard}"
 APP_DIR="${APP_DIR:-/opt/chrome-vpn-dashboard}"
+# Checkout onde o setup.sh vive: fonte do catálogo de navegadores quando o
+# painel ainda não foi instalado em /opt (ver install_browsers).
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 NGINX_SITE="/etc/nginx/sites-available/dashboard"
 LOG_FILE="/var/log/chrome-vpn-dashboard.log"
@@ -658,10 +661,28 @@ obter_certificado() {
 # ============================================================
 install_browsers() {
   local browsers_list="$1"
-  if [ ! -d "$APP_DIR" ] || [ ! -f "$APP_DIR/src/services/browser-catalog.service.js" ]; then
-    echo "❌ App não encontrado em $APP_DIR. Rode ./setup.sh install primeiro."
+
+  # Fonte do catálogo: a cópia de /opt (painel já instalado) tem precedência,
+  # senão o checkout onde o setup.sh roda. Instalar navegadores não exige
+  # painel instalado — mas exige os Dockerfiles de deploy/ e o node_modules
+  # para carregar o catálogo. APP_DIR continua sendo o destino do install,
+  # nunca a fonte quando o script roda do checkout.
+  local app_src=""
+  for candidato in "$APP_DIR" "${SCRIPT_DIR:-$PWD}"; do
+    if [ -f "$candidato/src/services/browser-catalog.service.js" ] \
+       && [ -d "$candidato/node_modules" ] \
+       && [ -f "$candidato/deploy/chromium-image/Dockerfile" ] \
+       && [ -f "$candidato/deploy/browser-image/Dockerfile" ]; then
+      app_src="$candidato"
+      break
+    fi
+  done
+  if [ -z "$app_src" ]; then
+    echo "❌ Catálogo não encontrado: nem em $APP_DIR, nem no checkout do setup.sh."
+    echo "   Rode ./setup.sh install primeiro, ou, no checkout, faça npm install."
     return 1
   fi
+
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     echo "❌ Docker não responde. Instale o Docker e rode de novo."
     return 1
@@ -676,7 +697,7 @@ install_browsers() {
   # `--all` é o padrão; com uma lista, instala só esses. CloakBrowser
   # instala só a edição free — a Pro precisa de chave e fica para /admin/.
   local resultado
-  resultado=$(cd "$APP_DIR" && CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
+  resultado=$(cd "$app_src" && CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
     BROWSER_IMAGE="$browser_img" CHROMIUM_IMAGE="$chromium_derived" \
     node -e '
       const catalog = require("./src/services/browser-catalog.service");
