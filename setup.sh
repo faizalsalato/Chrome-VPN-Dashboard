@@ -373,6 +373,15 @@ do_install() {
   fi
   echo "✅ Node.js $(node --version)"
 
+  # Toolchain p/ compilar módulos nativos (better-sqlite3). O npm usa o
+  # prebuild quando ele existe; sem toolchain o build via node-gyp falha
+  # silenciosamente (exit 0, só que sem o binário) e o servidor morre no
+  # arranque com "Could not locate the bindings file".
+  if ! command -v make &> /dev/null || ! command -v g++ &> /dev/null || ! command -v python3 &> /dev/null; then
+    echo "📦 Instalando build-essential + python3 (node-gyp)..."
+    apt-get update -qq && apt-get install -y build-essential python3
+  fi
+
   # Docker: o dashboard cria containers (navegador, gluetun) e fala com o
   # Docker do HOST — sem ele o painel sobe, mas nenhuma instância é criada.
   if command -v docker &> /dev/null && docker info &> /dev/null; then
@@ -397,8 +406,20 @@ do_install() {
   sudo cp -r . "$APP_DIR/"
   cd "$APP_DIR"
 
+  # better-sqlite3 é nativo: sem o binário, o servidor falha no arranque.
+  # Se a saída falhar, ou se o .node não existir depois, a instalação não
+  # pode ser declarada pronta — melhor parar aqui com o erro visível.
   echo "📦 Instalando dependências npm..."
-  npm install --production 2>/dev/null
+  if ! npm install --omit=dev --no-audit --no-fund --no-progress; then
+    echo "❌ npm install falhou — verifique o log acima e rode de novo."
+    exit 1
+  fi
+  if ! node -e "require('better-sqlite3')"; then
+    echo "❌ better-sqlite3 sem binário nativo após o npm install."
+    echo "   Faltou toolchain (build-essential/python3) ou a rede do prebuild."
+    echo "   Instale e rode de novo: apt-get install -y build-essential python3"
+    exit 1
+  fi
   mkdir -p "$APP_DIR/data"
 
   # Matar processos anteriores se existirem (só do próprio dashboard)
