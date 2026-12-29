@@ -209,6 +209,32 @@ describe('comando do container (Chrome com janela no X do container)', () => {
     expect(commandLine({ type: 'vpn', fingerprint: FINGERPRINT })).not.toContain('--fingerprint-transparent-proxy');
   });
 
+  it('o resolver DoH segue o país da saída (não o Cloudflare/US por padrão)', () => {
+    // O default do binário é 1.1.1.1 (US): uma instância saindo de outro país
+    // marcava "DNS different" no whoer. O perfil de teste é Alemanha (DE).
+    expect(commandLine(proxyConfig())).toContain(
+      '--fingerprint-transparent-proxy-dns=https://dns.google/dns-query?country=DE'
+    );
+  });
+
+  it('sem país conhecido não inventa resolver (o binário usa o default)', () => {
+    expect(commandLine(proxyConfig({ fingerprint: { seed: 'chrome4' } })))
+      .not.toContain('--fingerprint-transparent-proxy-dns=');
+  });
+
+  it('CLOAKBROWSER_DOH_URL sobrepõe o resolver do país', () => {
+    const previous = process.env.CLOAKBROWSER_DOH_URL;
+    process.env.CLOAKBROWSER_DOH_URL = 'https://doh.example.com/dns-query';
+    try {
+      expect(commandLine(proxyConfig())).toContain(
+        '--fingerprint-transparent-proxy-dns=https://doh.example.com/dns-query'
+      );
+    } finally {
+      if (previous === undefined) delete process.env.CLOAKBROWSER_DOH_URL;
+      else process.env.CLOAKBROWSER_DOH_URL = previous;
+    }
+  });
+
   it('sem URL de proxy não liga o DNS transparente (a flag exige --proxy-server)', () => {
     expect(commandLine({ type: 'proxy', fingerprint: FINGERPRINT })).not.toContain('--fingerprint-transparent-proxy');
   });

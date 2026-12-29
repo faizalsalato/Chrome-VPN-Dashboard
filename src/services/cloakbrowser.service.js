@@ -125,6 +125,10 @@ const PASSTHROUGH_ENV = [
   // Permitem travar a versão/canal do binário que a edição "nova" baixa.
   'CLOAKBROWSER_VERSION',
   'CLOAKBROWSER_RELEASE_CHANNEL',
+  // Resolver DoH do modo transparente, por instância (ver
+  // `transparentProxyDoh`): sobrepõe o que o perfil anuncia. Fica no serviço
+  // porque é daqui que sai o ambiente do container.
+  'CLOAKBROWSER_DOH_URL',
   // Áudio do container (ver deploy/browser-image/audio-bridge.py): a taxa e os
   // canais do PCM que vai para o cliente web. Ficam no serviço porque é daqui
   // que sai o ambiente do container — sem isto, a variável posta no dashboard
@@ -317,12 +321,19 @@ class CloakBrowserService {
 
     // DNS atrás de proxy: `--proxy-server` só cobre TCP e o DNS continua a
     // resolver na rede do servidor. `--fingerprint-transparent-proxy` resolve
-    // os nomes por DNS-over-HTTPS através do proxy (Cloudflare por padrão),
-    // então o resolver visto pelos sites é o do país de saída, não o do
-    // servidor. Sem proxy (VPN) não há o que tornar transparente: o túnel já
-    // leva o DNS — e a flag só é válida junto com `--proxy-server`.
+    // os nomes por DNS-over-HTTPS através do proxy, então o resolver visto
+    // pelos sites é o do país de saída, não o do servidor. Sem proxy (VPN)
+    // não há o que tornar transparente: o túnel já leva o DNS — e a flag
+    // só é válida junto com `--proxy-server`.
     if (config && config.type === 'proxy' && this.proxyUrl(config.proxy)) {
       flags.push('--fingerprint-transparent-proxy');
+      // O resolver precisa ser do país de SAÍDA, não o default do binário:
+      // o default é Cloudflare 1.1.1.1, que o whoer localiza em US — uma
+      // instância saindo de outro país marca "DNS different" mesmo com o
+      // WebRTC mascarado. O DoH do país sai do perfil alinhado à saída
+      // (Google DNS-Public por país); sem país conhecido, sem override.
+      const doh = this.transparentProxyDoh(config);
+      if (doh) flags.push(`--fingerprint-transparent-proxy-dns=${doh}`);
     }
 
     // WebRTC atrás de proxy: `--proxy-server` só cobre o HTTP. Sem isto o
@@ -335,6 +346,25 @@ class CloakBrowserService {
     flags.push('--force-webrtc-udp-relay');
 
     return flags;
+  }
+
+  /**
+   * Resolver DoH do modo transparente para esta instância.
+   *
+   * Devolve o DoH do Google DNS-Public do país de saída (o perfil já foi
+   * alinhado à cidade real da saída por `_alignToExit`). O `countryCode`
+   * vem de GeoIP: só vale um código ISO de 2 letras, senão a URL seria
+   * montada com lixo e o binário cairia no default (US). `CLOAKBROWSER_DOH_URL`
+   * (no ambiente do dashboard) sobrepõe tudo — útil quando o país de saída
+   * não tem DoH público.
+   */
+  transparentProxyDoh(config) {
+    const override = String(process.env.CLOAKBROWSER_DOH_URL || '').trim();
+    if (override) return override;
+    const country = (((config || {}).fingerprint || {}).geo || {}).countryCode || '';
+    if (typeof country !== 'string') return null;
+    if (!/^[A-Z]{2}$/.test(country.toUpperCase())) return null;
+    return `https://dns.google/dns-query?country=${country.toUpperCase()}`;
   }
 
   /** Programa do roteador (lido do repositório e embutido no comando). */
