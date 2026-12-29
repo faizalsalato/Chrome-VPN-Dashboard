@@ -707,6 +707,12 @@ class InstanceService {
 
     if (!(await dockerService.isChromeRunning(id))) {
       const config = this._containerConfig(row, fingerprint);
+      // Garante a imagem ANTES do container: o `ensureChromeContainer` só
+      // recria quando a spec mudou (imagem/Cmd/Env), mas sem a imagem
+      // `chrome-vpn-dashboard-browser:0.5.12` baixada/construída o
+      // `docker.create` falharia. É o que faz a instância nascer na imagem
+      // free atual mesmo após um `git pull` + restart do painel.
+      await dockerService.ensureBrowserImage(config.browser, config.cloakEdition);
       const result = await dockerService.ensureChromeContainer(config);
       if (result.recreated) {
         console.log(`[INFO] [instance-service] Container chrome${id} recriado (TZ/idioma do perfil mudaram)`);
