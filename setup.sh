@@ -1151,11 +1151,12 @@ USO
 # Sem argumento, pergunta pelo número. Com terminal, o menu é a porta de
 # entrada; sem terminal, a ajuda sai sozinha e o script não trava.
 if [ -z "${1:-}" ] && [ -t 0 ]; then
-  main_menu
-  numero=$?
+  # O `||` inibe o `set -e` para a chamada do menu (main_menu devolve
+  # 1-6, que senão mataria o script antes do dispatch). Devolve o número
+  # pela saída de status e 0/EOF sai. O resto é interativo dentro da ação.
+  numero=0
+  main_menu || numero=$?
   if [ "$numero" -ge 1 ] && [ "$numero" -le 6 ]; then
-    # main_menu devolve o número pela saída de status (1-6) e 0/EOF sai.
-    # Com argumento, o fluxo interativo dentro da ação pergunta o resto.
     action="${MAIN_MENU_ACTIONS[$((numero - 1))]}"
     case "$action" in
       install)   do_install ;;
