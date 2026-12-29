@@ -60,12 +60,13 @@ valid_port() {
   [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
-# Senha do painel: 8+ caracteres, sem espaços nem dois-pontos. O
-# `Environment=` do systemd termina a linha no espaço e usa `:` para o valor
-# por omissão — uma senha com qualquer um dos dois quebraria o unit.
+# Senha do painel: 8+ caracteres, sem espaços (a `Environment=` do systemd
+# é delimitada por espaço e o `read -r` não aceitaria bem o resto). `:` é
+# permitido: a primeira `=` separa a chave do valor e systemd só quebra no
+# espaço. O unit e o `.env` recebem o valor literal, sem interpretação.
 valid_pass() {
   case "$1" in
-    *[[:space:]]*|*:*) return 1 ;;
+    *[[:space:]]*) return 1 ;;
   esac
   [ ${#1} -ge 8 ]
 }
@@ -126,26 +127,31 @@ current_domain() {
 # Leitura sem eco para senhas; só funciona com terminal. Sem terminal,
 # cai para a flag --admin-pass.
 read_password_twice() {
+  # stdout é o canal de retorno: só o printf final pode escrever nele. Tudo
+  # o mais (prompts de erro, quebras de linha) tem de ir para stderr, senão
+  # `ADMIN_PASS=$(read_password_twice)` captura o lixo e a validação falha
+  # (espaços iniciais -> valid_pass rejeita). O `read -s -p` já imprime o
+  # prompt no stderr.
   local senha1 senha2
   while true; do
     if ! read -r -s -p "   Senha (8+ caracteres): " senha1; then
-      echo
-      echo "❌ Entrada encerrada sem senha informada."
+      echo >&2
+      echo "❌ Entrada encerrada sem senha informada." >&2
       exit 1
     fi
-    echo
+    echo >&2
     if ! valid_pass "$senha1"; then
-      echo "   ✗ Senha curta demais (mínimo 8) ou com espaço/dois-pontos."
+      echo "   ✗ Senha curta demais (mínimo 8) ou com espaço." >&2
       continue
     fi
     if ! read -r -s -p "   Repita a senha: " senha2; then
-      echo
-      echo "❌ Entrada encerrada sem senha informada."
+      echo >&2
+      echo "❌ Entrada encerrada sem senha informada." >&2
       exit 1
     fi
-    echo
+    echo >&2
     if [ "$senha1" != "$senha2" ]; then
-      echo "   ✗ As senhas não conferem. Vamos de novo."
+      echo "   ✗ As senhas não conferem. Vamos de novo." >&2
       continue
     fi
     printf '%s' "$senha1"
@@ -338,7 +344,7 @@ do_install() {
     fi
   fi
   if ! valid_pass "$ADMIN_PASS"; then
-    echo "❌ Senha inválida: use 8+ caracteres, sem espaços nem dois-pontos."
+    echo "❌ Senha inválida: use 8+ caracteres, sem espaços."
     exit 1
   fi
 
@@ -1003,7 +1009,7 @@ do_password() {
 
   if [ -n "$nova_senha" ]; then
     if ! valid_pass "$nova_senha"; then
-      echo "❌ Senha inválida: use 8+ caracteres, sem espaços nem dois-pontos."
+      echo "❌ Senha inválida: use 8+ caracteres, sem espaços."
       return 1
     fi
   elif [ -t 0 ]; then
@@ -1027,7 +1033,12 @@ do_password() {
   # 3. A referência .env fica coerente (o dashboard não a lê).
   if [ -f "$APP_DIR/.env" ]; then
     if grep -q '^ADMIN_PASS=' "$APP_DIR/.env"; then
-      sed -i "s|^ADMIN_PASS=.*|ADMIN_PASS=$nova_senha|" "$APP_DIR/.env"
+      # Senha pode ter / & \ — escapeia o valor antes de o pôr na substituição
+      # (igual ao set_unit_env). Só é referência: o dashboard não lê o .env.
+      local esc="${nova_senha//\\/\\\\}"
+      esc="${esc//&/\\&}"
+      esc="${esc//|/\\|}"
+      sed -i "s|^ADMIN_PASS=.*|ADMIN_PASS=$esc|" "$APP_DIR/.env"
     fi
     if grep -q '^ADMIN_USER=' "$APP_DIR/.env"; then
       sed -i "s|^ADMIN_USER=.*|ADMIN_USER=$admin_user|" "$APP_DIR/.env"
