@@ -96,6 +96,31 @@ login na primeira arranque) e o `Environment=ADMIN_PASS` do unit, por isso
 não precisa de reiniciar. `uninstall` não toca em Docker, Node, nginx nem
 certbot do host, nem nas contas do Let's Encrypt.
 
+### Navegadores
+
+O `install` pergunta, pelo **número**, quais navegadores instalar (com
+`--yes` ou sem terminal, instala tudo). Depois de instalado, o mesmo menu
+volta com `./setup.sh browsers`:
+
+```
+🌐 Quais navegadores instalar?
+   1) Gluetun — túnel VPN (modo VPN)
+   2) Chromium — derivada local sem --test-type
+   3) CloakBrowser — derivada local com KasmVNC (edição free)
+   4) Firefox — imagem oficial LinuxServer
+   5) Brave — imagem oficial LinuxServer (legado)
+   0) Todas as imagens (gluetun + navegadores)
+   Várias: separe por vírgula (ex.: 1,2,4)
+   Escolha [0]: _
+```
+
+As derivadas (Chromium e CloakBrowser) são construídas localmente a partir
+de `deploy/` — não é só `docker pull`, porque elas não existem em registry.
+Os nomes também funcionam para scripts: `./setup.sh browsers 2 4`,
+`./setup.sh browsers chromium`, `./setup.sh browsers --all`. O CloakBrowser
+Pro (binário do vendor, com chave) não entra aqui: é baixado por instância,
+na página `/admin/`.
+
 ## Instalação Manual
 
 ```bash

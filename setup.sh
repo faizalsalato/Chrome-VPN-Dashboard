@@ -538,7 +538,15 @@ EOF
   # depois, com ./setup.sh browsers). Não aborta a instalação se falhar:
   # o painel sobe de qualquer forma, e a página /admin/ oferece instalar.
   if [ "${NO_BROWSERS:-0}" != "1" ]; then
-    install_browsers "$@" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
+    # O install sem --yes é interativo: a escolha dos navegadores também é.
+    # Com --yes (CI/cloud-init) ou sem terminal, pré-carrega tudo.
+    if [ "${ASSUME_YES:-0}" = "1" ] || ! [ -t 0 ]; then
+      install_browsers "--all" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
+    else
+      if lista_menu=$(ask_browser_menu); then
+        install_browsers "$lista_menu" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
+      fi
+    fi
   fi
 
   echo ""
@@ -665,11 +673,8 @@ install_browsers() {
   local browser_img="${BROWSER_IMAGE:-chrome-vpn-dashboard-browser:latest}"
   local chromium_derived="${CHROMIUM_IMAGE:-chrome-vpn-dashboard-chromium:latest}"
 
-  echo "🌐 Instalando imagens dos navegadores (gluetun + navegadores)..."
-  # O catálogo decide o que baixar e o que construir. `--all` é o padrão;
-  # com uma lista, instala só esses (chromium, cloakbrowser, firefox,
-  # brave, gluetun). CloakBrowser instala só a edição free — a Pro precisa
-  # de chave e fica para a página /admin/.
+  # `--all` é o padrão; com uma lista, instala só esses. CloakBrowser
+  # instala só a edição free — a Pro precisa de chave e fica para /admin/.
   local resultado
   resultado=$(cd "$APP_DIR" && CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
     BROWSER_IMAGE="$browser_img" CHROMIUM_IMAGE="$chromium_derived" \
@@ -696,28 +701,130 @@ install_browsers() {
   return 0
 }
 
+# Menu numerado de navegadores. A ordem é FIXA e espelha o catálogo
+# (browser-catalog.service): 1 = gluetun, 2 = Chromium, 3 = CloakBrowser,
+# 4 = Firefox, 5 = Brave, 0 = tudo. As flags continuam aceitando nomes
+# (scripts/CI) — o menu é só a forma interativa, não a única.
+BROWSER_MENU_NAMES=(gluetun chromium cloakbrowser firefox brave)
+BROWSER_MENU_LABELS=(
+  "Gluetun — túnel VPN (modo VPN)"
+  "Chromium — derivada local sem --test-type"
+  "CloakBrowser — derivada local com KasmVNC (edição free)"
+  "Firefox — imagem oficial LinuxServer"
+  "Brave — imagem oficial LinuxServer (legado)"
+)
+
+# Resolve a escolha do menu (um número, uma lista separada por vírgula ou
+# "0" para tudo) para a lista de nomes que install_browsers entende.
+# Devolve 1 se a entrada for inválida — sem rodar nada.
+resolve_browser_choice() {
+  local entrada="$1"
+  case "$entrada" in
+    0|todas|todos|all) printf '%s' "--all"; return 0 ;;
+    ""|,*|*,|*,,*) return 1 ;;   # vírgula no início/fim ou repetida não é lista
+  esac
+  local part idx nome resultado=""
+  local IFS=,
+  for part in $entrada; do
+    case "$part" in
+      ''|*[!0-9]*|0*|*[[:space:]]*) return 1 ;;
+    esac
+    idx=$((10#$part))
+    if [ "$idx" -lt 1 ] || [ "$idx" -gt "${#BROWSER_MENU_NAMES[@]}" ]; then
+      return 1
+    fi
+    nome="${BROWSER_MENU_NAMES[$((idx - 1))]}"
+    # Escolher o mesmo navegador duas vezes não instala duas vezes.
+    case ",$resultado," in *",$nome,"*) ;; *) resultado="${resultado:+$resultado,}$nome" ;; esac
+  done
+  printf '%s' "$resultado"
+  return 0
+}
+
+# Mostra o menu e devolve a lista de nomes. Sem terminal, não pergunta:
+# devolve "--all" (o comportamento sem-interação de sempre).
+ask_browser_menu() {
+  if ! [ -t 0 ]; then
+    printf '%s' "--all"
+    return 0
+  fi
+  local i
+  echo "🌐 Quais navegadores instalar?"
+  for i in "${!BROWSER_MENU_NAMES[@]}"; do
+    printf '   %d) %s\n' "$((i + 1))" "${BROWSER_MENU_LABELS[$i]}"
+  done
+  echo "   0) Todas as imagens (gluetun + navegadores)"
+  echo "   Várias: separe por vírgula (ex.: 1,2,4)"
+  while true; do
+    if ! read -r -p "   Escolha [0]: " escolha; then
+      echo
+      echo "❌ Entrada encerrada sem escolha."
+      return 1
+    fi
+    if resolve_browser_choice "${escolha:-0}" > /tmp/.browser-escolha.$$; then
+      cat /tmp/.browser-escolha.$$
+      rm -f /tmp/.browser-escolha.$$
+      return 0
+    fi
+    echo "   ✗ Escolha inválida: use 0–${#BROWSER_MENU_NAMES[@]}, separados por vírgula."
+  done
+}
+
 do_browsers() {
-  local lista="--all"
+  local lista=""
   case "${1:-}" in
-    ""|--all|all) lista="--all" ;;
-    --help|-h)    usage_browsers; return 0 ;;
-    --*) echo "❌ Uso: ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]" >&2; return 1 ;;
+    --help|-h) usage_browsers; return 0 ;;
+    --all)     lista="--all" ;;
+    --*) echo "❌ Opção desconhecida: $1 (use ./setup.sh browsers [--all | <número>... | <nome>...])" >&2; return 1 ;;
     *)   lista="$*" ;;
   esac
+
+  # Só lista numérica sem vírgula (ex.: `2` ou `2 4`) vira menu; nomes e
+  # `--all` passam direto (CI/script). "2 4" e "2,4" chegam aqui como uma
+  # string só — resolvemos a lista de uma vez.
+  if [ -n "$lista" ] && [ "$lista" != "--all" ] && [ "$lista" != "all" ]; then
+    case "$lista" in
+      *[!0-9[:space:],]*)
+        # Nomes (chromium firefox...) — o catálogo valida.
+        require_root
+        install_browsers "$(printf '%s' "$lista" | tr ' ' ',')"
+        return $?
+        ;;
+      *)
+        lista="${lista// /,}"
+        require_root
+        if ! lista=$(resolve_browser_choice "$lista"); then
+          echo "❌ Escolha inválida: $1 — use números de 1 a ${#BROWSER_MENU_NAMES[@]} (ou nomes)."
+          return 1
+        fi
+        install_browsers "$lista"
+        return $?
+        ;;
+    esac
+  fi
+
   require_root
+  if [ -z "$lista" ]; then
+    lista=$(ask_browser_menu) || return 1
+  fi
   install_browsers "$lista"
 }
 
 usage_browsers() {
   cat <<'USO'
-Uso: ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]
+Uso: ./setup.sh browsers [--all | <número>... | <nome>...]
 
-Sem argumentos, instala tudo (gluetun + Chromium, CloakBrowser free e
-Firefox). As derivadas são construídas localmente a partir de
-deploy/browser-image e deploy/chromium-image.
+Menu interativo (digite o número, ou vários separados por vírgula):
+  1) gluetun         2) chromium         3) cloakbrowser
+  4) firefox         5) brave           0) todas
 
-O CloakBrowser Pro (binário do vendor com chave) não entra aqui: ele é
-baixado por instância, na página /admin/.
+./setup.sh browsers 2 4          # só Chromium e Firefox
+./setup.sh browsers chromium     # por nome (CI/script)
+./setup.sh browsers --all        # tudo, sem perguntar
+
+As derivadas são construídas localmente a partir de deploy/browser-image
+e deploy/chromium-image. O CloakBrowser Pro (binário do vendor com chave)
+não entra aqui: é baixado por instância, na página /admin/.
 USO
 }
 
