@@ -126,11 +126,7 @@ class ProxyTesterService {
         resolve(this._dead(`Tempo esgotado (${timeoutMs}ms)`, Date.now() - startedAt, 'timeout'));
       });
       req.on('error', (err) => {
-        let msg = err.message || 'Erro de conexão';
-        if (err.code === 'ECONNREFUSED') msg = 'Conexão recusada (porta fechada?)';
-        else if (err.code === 'ENOTFOUND') msg = 'Host não resolvido (DNS)';
-        else if (err.code === 'ETIMEDOUT') msg = 'Tempo esgotado ao conectar';
-        resolve(this._dead(msg, Date.now() - startedAt, err.code || 'error'));
+        resolve(this._dead(this._errorMessage(err), Date.now() - startedAt, err.code || 'error'));
       });
       req.end();
     });
@@ -153,11 +149,7 @@ class ProxyTesterService {
       const sock = net.connect(port, host);
       sock.setTimeout(timeoutMs, () => done(this._dead(`Tempo esgotado (${timeoutMs}ms)`, Date.now() - startedAt, 'timeout')));
       sock.on('error', (err) => {
-        let msg = err.message || 'Erro de conexão';
-        if (err.code === 'ECONNREFUSED') msg = 'Conexão recusada (porta fechada?)';
-        else if (err.code === 'ENOTFOUND') msg = 'Host não resolvido (DNS)';
-        else if (err.code === 'ETIMEDOUT') msg = 'Tempo esgotado ao conectar';
-        done(this._dead(msg, Date.now() - startedAt, err.code || 'error'));
+        done(this._dead(this._errorMessage(err), Date.now() - startedAt, err.code || 'error'));
       });
 
       // Leitor com espera: o handshake chega em pedacos.
@@ -208,6 +200,7 @@ class ProxyTesterService {
         let head = Buffer.alloc(0);
         let body = Buffer.alloc(0);
         let headerDone = false;
+        let lastErr = null;
         await new Promise((res) => {
           const onData = (d) => {
             if (headerDone) { body = Buffer.concat([body, d]); return; }
@@ -219,11 +212,15 @@ class ProxyTesterService {
               head = head.subarray(0, idx);
             }
           };
+          const onErr = (e) => { lastErr = e; res(); };
           sock.on('data', onData);
+          sock.once('error', onErr);
           sock.once('close', res);
           sock.once('end', res);
           setTimeout(res, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
         });
+        if (lastErr) return done(this._dead(this._errorMessage(lastErr), Date.now() - startedAt, lastErr.code || 'error'));
+        if (!head.length) return done(this._dead('Conexão derrubada pelo proxy (socket hang up)', Date.now() - startedAt, 'ECONNRESET'));
 
         const status = parseInt((head.toString().split(' ')[1] || '0'), 10);
         const latency = Date.now() - startedAt;
@@ -257,8 +254,38 @@ class ProxyTesterService {
           error: null,
           code: null
         });
-      })().catch((err) => done(this._dead(err.message || 'Falha no SOCKS5', Date.now() - startedAt, 'error')));
+      })().catch((err) => done(this._dead(this._errorMessage(err) || 'Falha no SOCKS5', Date.now() - startedAt, err.code || 'error')));
     });
+  }
+
+  // Tradução das mensagens cruas do Node (err.message) para algo que o
+  // operador entende. `socket hang up` (ECONNRESET) e o equivalente no
+  // SOCKS5 (`read ECONNRESET`) significam o mesmo: o proxy aceitou a
+  // conexão e fechou antes de responder — não é timeout nem DNS.
+  _errorMessage(err) {
+    if (!err) return 'Erro de conexão';
+    const code = err.code || '';
+    switch (code) {
+      case 'ECONNRESET': return 'Conexão derrubada pelo proxy (socket hang up)';
+      case 'ECONNREFUSED': return 'Conexão recusada (porta fechada?)';
+      case 'ENOTFOUND':
+      case 'EAI_AGAIN': return 'Host não resolvido (DNS)';
+      case 'ETIMEDOUT': return 'Tempo esgotado ao conectar';
+      case 'EHOSTUNREACH': return 'Host inacessível (rede)';
+      case 'ENETUNREACH': return 'Rede inacessível';
+      case 'EPROTO': return 'Protocolo inválido (TLS esperado?)';
+      case 'CERT_HAS_EXPIRED':
+      case 'DEPTH_ZERO_SELF_SIGNED_CERT': return 'Certificado inválido';
+      case 'ERR_TLS_CERT_ALTNAME_MISMATCH': return 'Certificado não corresponde ao host';
+    }
+    const msg = err.message || '';
+    if (/socket hang up/i.test(msg)) return 'Conexão derrubada pelo proxy (socket hang up)';
+    if (/ECONNRESET/i.test(msg)) return 'Conexão derrubada pelo proxy (socket hang up)';
+    if (/ECONNREFUSED/i.test(msg)) return 'Conexão recusada (porta fechada?)';
+    if (/ENOTFOUND/i.test(msg)) return 'Host não resolvido (DNS)';
+    if (/ETIMEDOUT/i.test(msg)) return 'Tempo esgotado ao conectar';
+    if (/Parse Error/i.test(msg)) return 'Proxy não responde HTTP (esquema errado?)';
+    return msg || 'Erro de conexão';
   }
 
   _dead(message, latencyMs, code) {
