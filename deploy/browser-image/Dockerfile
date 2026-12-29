@@ -90,11 +90,16 @@ RUN sed -i \
  && ! grep -q '^Xvfb ' /entrypoint.sh
 
 # Áudio: a linha do áudio entra ANTES do Xvnc (o sink virtual tem de existir
-# quando o Chrome arrancar — é para ele que o som vai).
+# quando o Chrome arrancar — é para ele que o som vai). O `^Xvnc` do sed antigo
+# exigia o comando no início da linha; na imagem oficial ele vem indentado, o
+# sed saía 0 sem tocar nada e o grep derrubava o build. Agora a inserção é na
+# linha onde quer que o Xvnc esteja (\1 guarda a linha inteira, indentação e
+# todos os parâmetros).
 RUN sed -i \
-      's#^Xvnc :99#/usr/local/bin/audio-start.sh\nXvnc :99#' \
+      's#\(.*Xvnc :99.*\)#/usr/local/bin/audio-start.sh\n\1#' \
       /entrypoint.sh \
- && grep -q 'audio-start.sh' /entrypoint.sh
+ && grep -q 'audio-start.sh' /entrypoint.sh \
+ && grep -q 'Xvnc :99' /entrypoint.sh
 
 # O socket do PulseAudio que o Chrome e o `parec` usam (ver pulse-virtual.pa).
 # O entrypoint é quem sobe o servidor; aqui fica só o endereço dele.
