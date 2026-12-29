@@ -546,8 +546,10 @@ EOF
     if [ "${ASSUME_YES:-0}" = "1" ] || ! [ -t 0 ]; then
       install_browsers "--all" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
     else
-      if lista_menu=$(ask_browser_menu); then
-        install_browsers "$lista_menu" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
+      # Não capturar em $(): o menu precisa do terminal real. O resultado
+      # volta em $GLOB_REPLY (ver ask_browser_menu).
+      if ask_browser_menu; then
+        install_browsers "$GLOB_REPLY" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
       fi
     fi
   fi
@@ -783,32 +785,33 @@ resolve_browser_choice() {
   return 0
 }
 
-# Mostra o menu e devolve a lista de nomes. Sem terminal, não pergunta:
-# devolve "--all" (o comportamento sem-interação de sempre).
+# Mostra o menu e devolve a lista de nomes em $GLOB_REPLY. Os rótulos vão
+# para stderr e o read lê de /dev/tty: a função NÃO pode ser chamada em
+# `lista=$(ask_browser_menu)`, porque a captura de stdout vira um pipe e
+# o `[ -t 0 ]` passa a ser falso (a lista nunca aparecia). Sem terminal,
+# não pergunta: devolve "--all" (o comportamento sem-interação de sempre).
 ask_browser_menu() {
+  GLOB_REPLY="--all"
   if ! [ -t 0 ]; then
-    printf '%s' "--all"
     return 0
   fi
   local i
-  echo "🌐 Quais navegadores instalar?"
+  echo "🌐 Quais navegadores instalar?" >&2
   for i in "${!BROWSER_MENU_NAMES[@]}"; do
-    printf '   %d) %s\n' "$((i + 1))" "${BROWSER_MENU_LABELS[$i]}"
+    printf '   %d) %s\n' "$((i + 1))" "${BROWSER_MENU_LABELS[$i]}" >&2
   done
-  echo "   0) Todas as imagens (gluetun + navegadores)"
-  echo "   Várias: separe por vírgula (ex.: 1,2,4)"
+  echo "   0) Todas as imagens (gluetun + navegadores)" >&2
+  echo "   Várias: separe por vírgula (ex.: 1,2,4)" >&2
   while true; do
-    if ! read -r -p "   Escolha [0]: " escolha; then
-      echo
-      echo "❌ Entrada encerrada sem escolha."
+    if ! read -r -p "   Escolha [0]: " escolha < /dev/tty; then
+      echo >&2
+      echo "❌ Entrada encerrada sem escolha." >&2
       return 1
     fi
-    if resolve_browser_choice "${escolha:-0}" > /tmp/.browser-escolha.$$; then
-      cat /tmp/.browser-escolha.$$
-      rm -f /tmp/.browser-escolha.$$
+    if GLOB_REPLY=$(resolve_browser_choice "${escolha:-0}" 2>/dev/null); then
       return 0
     fi
-    echo "   ✗ Escolha inválida: use 0–${#BROWSER_MENU_NAMES[@]}, separados por vírgula."
+    echo "   ✗ Escolha inválida: use 0–${#BROWSER_MENU_NAMES[@]}, separados por vírgula." >&2
   done
 }
 
@@ -847,7 +850,10 @@ do_browsers() {
 
   require_root
   if [ -z "$lista" ]; then
-    lista=$(ask_browser_menu) || return 1
+    # ask_browser_menu escreve em $GLOB_REPLY (não em stdout): capturar o
+    # stdout aqui quebraria o `[ -t 0 ]` e a lista nunca seria impressa.
+    ask_browser_menu || return 1
+    lista="$GLOB_REPLY"
   fi
   install_browsers "$lista"
 }
