@@ -370,6 +370,11 @@ const App = {
         await onConfirm();
       } finally {
         this.hideDialog();
+        // Sem isto o botão fica `disabled` para sempre: a próxima abertura
+        // clona este mesmo nó (com a flag preservada), então o segundo
+        // delete não tinha handler — parecia que só deletava após restart.
+        newConfirmBtn.classList.remove('loading');
+        newConfirmBtn.disabled = false;
       }
     });
 
