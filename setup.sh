@@ -414,11 +414,20 @@ do_install() {
     echo "❌ npm install falhou — verifique o log acima e rode de novo."
     exit 1
   fi
-  if ! node -e "require('better-sqlite3')"; then
+  # `require` sozinho não prova nada: o pacote carrega com `new Database()`
+  # falhando ("Could not locate the bindings file") quando o binário nativo
+  # falta. Abre uma base :memory: — só passa se o .node existir e funcionar.
+  if ! node -e "const m=require('better-sqlite3'); const db=new m(':memory:'); db.exec('CREATE TABLE t (x INTEGER)'); db.prepare('INSERT INTO t VALUES (42)').run(); if (db.prepare('SELECT x FROM t').get().x !== 42) process.exit(1);"; then
     echo "❌ better-sqlite3 sem binário nativo após o npm install."
     echo "   Faltou toolchain (build-essential/python3) ou a rede do prebuild."
-    echo "   Instale e rode de novo: apt-get install -y build-essential python3"
-    exit 1
+    echo "   Reconstruindo com a toolchain..."
+    if npm rebuild better-sqlite3 --build-from-source && node -e "const m=require('better-sqlite3'); new m(':memory:').exec('CREATE TABLE t (x INTEGER)');"; then
+      echo "✅ better-sqlite3 reconstruído a partir do fonte."
+    else
+      echo "❌ A reconstrução falhou — instale e rode de novo:"
+      echo "   apt-get install -y build-essential python3"
+      exit 1
+    fi
   fi
   mkdir -p "$APP_DIR/data"
 
