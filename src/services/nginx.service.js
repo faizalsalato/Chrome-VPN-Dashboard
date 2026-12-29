@@ -82,9 +82,12 @@ const CDP_LOCATIONS = (port, publicHost, wsScheme) =>
  * host já tem mais de uma conta registada ("Please choose an account") — o
  * mesmo que parou o instalador. A escolha é feita lendo os diretórios de
  * contas (<servidor>/<caminho>/<conta>/regr.json), sem depender do formato
- * humano do `certbot accounts list`: prefere a conta com o email informado;
- * senão, a mais recente (maior "created"). Sem nenhuma conta, devolve null e o
- * certbot cria a primeira com -m.
+ * humano do `certbot accounts list`: prefere a conta cujo "contact" contém o
+ * email informado; senão, a mais recente (maior "created"). Sem nenhuma
+ * conta, devolve null e o certbot cria a primeira com -m.
+ *
+ * O regr.json NÃO tem campo "email": o contacto vai em "contact": ["mailto:…"]
+ * (o que o `certbot accounts list` mostra como "Email").
  *
  * Pura (recebe o conteúdo já lido): o chamador lê os arquivos.
  *
@@ -101,7 +104,7 @@ function selectCertbotAccount(accounts, email) {
     } catch (err) {
       continue;
     }
-    if (data.email === email) return name;
+    if (Array.isArray(data.contact) && data.contact.includes(`mailto:${email}`)) return name;
     if (data.created && (!latest || data.created > latest.created)) {
       latest = { name, created: data.created };
     }

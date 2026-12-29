@@ -495,10 +495,14 @@ echo "🔒 Obtendo certificado SSL..."
 # Sem --account, o certbot --non-interactive recusa-se a escolher quando o
 # host já tem mais de uma conta registada ("Please choose an account") — foi o
 # que parou esta instalação. A escolha é feita lendo os diretórios de contas
-# (/etc/letsencrypt/accounts/<servidor>/<conta>/regr.json), sem depender do
-# formato humano do `certbot accounts list`: prefere a conta com o email
-# informado; senão, a mais recente (maior "created"). Sem nenhuma conta, o
-# certbot cria a primeira e o -m volta a valer.
+# (accounts/<servidor>/<caminho>/<conta>/regr.json), sem depender do formato
+# humano do `certbot accounts list`: prefere a conta cujo "contact" contém o
+# email informado; senão, a mais recente (maior "created"). Sem nenhuma conta,
+# o certbot cria a primeira e o -m volta a valer.
+#
+# O regr.json NÃO tem campo "email": o contacto vai em "contact": ["mailto:…"]
+# (o que o `certbot accounts list` mostra como "Email"). Procurar por "email"
+# nunca acertaria e o fallback "mais recente" mascarava o erro.
 CERTBOT_ACCOUNT=""
 # accounts/<servidor>/<caminho>/<conta>/regr.json: são TRÊS níveis abaixo de
 # accounts/ (o glob de dois níveis parava no <caminho>, sem regr.json).
@@ -506,7 +510,7 @@ for acct_dir in /etc/letsencrypt/accounts/*/*/*/; do
   [ -d "$acct_dir" ] || continue
   regr="$acct_dir/regr.json"
   [ -f "$regr" ] || continue
-  if [ "$(sed -n 's/.*"email": *"\([^"]*\)".*/\1/p' "$regr" | head -1)" = "$EMAIL" ]; then
+  if grep -qF "\"mailto:$EMAIL\"" "$regr"; then
     CERTBOT_ACCOUNT=$(basename "$acct_dir")
     break
   fi
