@@ -71,7 +71,7 @@ class InstanceDiscoveryService {
     const binding = (source && source.Ports ? source.Ports : [])
       .find((p) => KNOWN_PRIVATE_PORTS.includes(p.PrivatePort) && p.PublicPort);
     if (binding) return binding.PublicPort;
-    return parseInt(process.env.BASE_PORT || '3001', 10) + id - 1;
+    return parseInt(process.env.BASE_PORT || '4001', 10) + id - 1;
   }
 
   _resolveStatus(type, gluetun, chrome) {

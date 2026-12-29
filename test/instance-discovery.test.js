@@ -77,7 +77,7 @@ describe('_resolvePort no CloakBrowser (CDP na 9222)', () => {
   it('ignora portas internas que não são do navegador', () => {
     const gluetun = { Ports: [{ PrivatePort: 8000, PublicPort: 4003 }] };
     expect(instanceDiscovery._resolvePort('vpn', gluetun, null, 3)).toBe(
-      parseInt(process.env.BASE_PORT || '3001', 10) + 2
+      parseInt(process.env.BASE_PORT || '4001', 10) + 2
     );
   });
 });

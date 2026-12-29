@@ -7,6 +7,8 @@ Wants=docker.service
 [Service]
 Type=simple
 WorkingDirectory=/opt/chrome-vpn-dashboard
+# Porta local do painel: igual à escolhida na instalação (--port / PORT /
+# prompt do install-and-run.sh). O nginx faz proxy_pass para esta porta.
 Environment=PORT=3001
 Environment=DOMAIN=brave.rota.ath.cx
 Environment=BASE_PORT=4001

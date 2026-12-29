@@ -8,9 +8,9 @@
 # dashboard (src/services/nginx.service.js) — este script só
 # prepara o painel (o vhost raiz) e o serviço systemd.
 #
-#   ./install-and-run.sh                      # pergunta o domínio
-#   ./install-and-run.sh --domain exemplo.com # sem interação
-#   BASE_DOMAIN=exemplo.com ./install-and-run.sh
+#   ./install-and-run.sh                      # pergunta o domínio e a porta
+#   ./install-and-run.sh --domain exemplo.com --port 8080 # sem interação
+#   BASE_DOMAIN=exemplo.com PORT=8080 ./install-and-run.sh
 # ============================================================
 
 set -e
@@ -21,6 +21,7 @@ set -e
 # certificado); num pipeline (CI, cloud-init) ele usa o que veio do ambiente
 # em vez de ficar preso à espera de alguém.
 BASE_DOMAIN="${BASE_DOMAIN:-}"
+PORT_ARG=""
 EMAIL_ARG=""
 ADMIN_USER_ARG=""
 ADMIN_PASS_ARG=""
@@ -31,6 +32,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --domain)    BASE_DOMAIN="${2:-}"; shift 2 2>/dev/null || shift ;;
     --domain=*)  BASE_DOMAIN="${1#*=}"; shift ;;
+    --port)      PORT_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
+    --port=*)    PORT_ARG="${1#*=}"; shift ;;
     --email)     EMAIL_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
     --email=*)   EMAIL_ARG="${1#*=}"; shift ;;
     --admin-user)    ADMIN_USER_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
@@ -44,6 +47,8 @@ Uso: install-and-run.sh [opções] [email]
 
   --domain exemplo.com     Domínio do painel (as instâncias ficam em
                            chrome1.exemplo.com, chrome2.exemplo.com…)
+  --port    8080           Porta local do painel (o nginx faz proxy_pass
+                           para ela; padrão 3001 — só usada em localhost)
   --email  eu@exemplo.com  Email do certificado (Let's Encrypt)
   --admin-user nome        Login do painel (padrão: admin)
   --admin-pass senha       Senha do painel (padrão: pergunta; sem terminal,
@@ -52,6 +57,7 @@ Uso: install-and-run.sh [opções] [email]
   --help, -h               Esta ajuda
 
 Sem --domain, o script pergunta (ou usa BASE_DOMAIN do ambiente).
+Sem --port, ele pergunta a porta (ou usa PORT do ambiente; padrão 3001).
 AJUDA
       exit 0 ;;
     -*) echo "Opção desconhecida: $1 (use --help)"; exit 1 ;;
@@ -81,6 +87,17 @@ valid_email() {
 # nomes que confundem o systemd ou o formulário de login).
 valid_user() {
   printf '%s' "$1" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._-]{2,31}$'
+}
+
+# Porta TCP do painel: 1–65535, só dígitos, sem zero à esquerda (sem isto,
+# `08080` seria aceito e o `10#` abaixo seria o único a impedir o octal — o
+# systemd/Node receberiam um valor ambíguo). Fora da faixa, o `listen` do
+# Node falha no arranque e o serviço fica em loop de reinício.
+valid_port() {
+  case "$1" in
+    ''|*[!0-9]*|0*|*[[:space:]]*) return 1 ;;
+  esac
+  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
 # Senha do painel: 8+ caracteres, sem espaços nem dois-pontos. O `Environment=`
@@ -123,8 +140,42 @@ if ! valid_domain "$BASE_DOMAIN"; then
   exit 1
 fi
 
-# Porta HTTP do painel (onde o vhost raiz do nginx faz proxy_pass).
-PORT="${PORT:-3001}"
+# Porta HTTP do painel (onde o vhost raiz do nginx faz proxy_pass). É só uma
+# porta de LOOPBACK: quem entra de fora usa o domínio (80/443 do nginx), nunca
+# esta porta diretamente — por isso o valor importa pouco, só que não colida
+# com outro processo no host. Precedência: --port > PORT do ambiente >
+# pergunta (com terminal) > 3001.
+if [ -n "$PORT_ARG" ]; then
+  PORT="$PORT_ARG"
+elif [ -n "${PORT:-}" ]; then
+  PORT="$PORT"
+else
+  PORT=""
+  if [ -t 0 ]; then
+    echo "🔌 Porta do painel"
+    echo "   Porta local onde o dashboard escuta (o nginx faz proxy para ela)."
+    echo "   Porta livre no host, entre 1 e 65535 — o acesso de fora continua"
+    echo "   pelo domínio (80/443), não por esta porta."
+    while true; do
+      if ! read -r -p "   Porta [3001]: " resposta_porta; then
+        echo
+        echo "❌ Entrada encerrada sem porta informada."
+        exit 1
+      fi
+      PORT="${resposta_porta:-3001}"
+      if valid_port "$PORT"; then break; fi
+      echo "   ✗ Porta inválida (1–65535, só números). A porta $PORT não pode ser usada."
+    done
+  else
+    PORT=3001
+  fi
+fi
+
+if ! valid_port "$PORT"; then
+  echo "❌ Porta inválida: \"$PORT\" (use um número entre 1 e 65535)"
+  exit 1
+fi
+
 DASHBOARD_PORT="$PORT"
 
 # Porta base das instâncias: a instância de ordem N usa BASE_PORT+N

@@ -23,7 +23,7 @@ const proxiesService = require('./proxies.service');
 const { getDb } = require('../database');
 const crypto = require('crypto');
 
-const BASE_PORT = parseInt(process.env.BASE_PORT || '3001', 10);
+const BASE_PORT = parseInt(process.env.BASE_PORT || '4001', 10);
 const MAX_INSTANCES = parseInt(process.env.MAX_INSTANCES || '20', 10);
 const DOMAIN = process.env.DOMAIN || 'sakr.ath.cx';
 const CONTAINER_SETTLE_MS = 2000;

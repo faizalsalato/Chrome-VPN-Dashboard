@@ -37,7 +37,7 @@ chmod +x install-and-run.sh
 ./install-and-run.sh
 ```
 
-O instalador **pergunta o domínio** (e o email do certificado) e mostra o que vai
+O instalador **pergunta o domínio** e a **porta** (e o email do certificado) e mostra o que vai
 fazer antes de tocar em qualquer coisa:
 
 ```
@@ -47,14 +47,26 @@ fazer antes de tocar em qualquer coisa:
    para este servidor — o certificado do Let's Encrypt é pedido agora.
 
    Domínio (ex: exemplo.com): _
+
+🔌 Porta do painel
+   Porta local onde o dashboard escuta (o nginx faz proxy para ela).
+   Porta livre no host, entre 1 e 65535 — o acesso de fora continua
+   pelo domínio (80/443), não por esta porta.
+
+   Porta [3001]: _
 ```
+
+A porta é só uma porta de **loopback** (`127.0.0.1:PORT`) — quem entra de fora usa o
+domínio (80/443 do nginx), nunca esta porta diretamente. Por isso o valor só precisa
+não colidir com outro processo no host. O instalador pergunta, mas também aceita
+`--port 8080` ou `PORT=8080` (padrão `3001`).
 
 Para correr **sem interação** (CI, cloud-init, Ansible), informe o domínio:
 
 ```bash
-./install-and-run.sh --domain exemplo.com --email eu@exemplo.com --yes
+./install-and-run.sh --domain exemplo.com --port 8080 --email eu@exemplo.com --yes
 # ou
-BASE_DOMAIN=exemplo.com ./install-and-run.sh
+BASE_DOMAIN=exemplo.com PORT=8080 ./install-and-run.sh
 ```
 
 O que ele faz: instala o Node.js (se faltar), copia o projeto para
@@ -93,8 +105,9 @@ node src/server.js
 
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
+| `PORT` | `3001` | Porta local do dashboard (loopback; o nginx faz proxy_pass para ela). Escolha na instalação com `--port` ou `PORT=`; sem terminal, o instalador usa `3001` |
 | `DOMAIN` | `sakr.ath.cx` | Domínio base para subdomínios |
-| `BASE_PORT` | `3001` | Porta inicial para instâncias |
+| `BASE_PORT` | `4001` | Porta inicial para instâncias |
 | `MAX_INSTANCES` | `20` | Máximo de instâncias permitidas |
 | `JWT_SECRET` | `super-secret-change-me` | Segredo para tokens JWT |
 | `SESSION_EXPIRY` | `86400` | Expiração da sessão (segundos) |
@@ -408,7 +421,7 @@ Wants=docker.service
 [Service]
 Type=simple
 WorkingDirectory=/opt/chrome-vpn-dashboard
-Environment=PORT=3001
+Environment=PORT=3001   # porta local do painel: a escolhida na instalação (--port)
 Environment=DOMAIN=brave.rota.ath.cx
 Environment=BASE_PORT=4001
 Environment=MAX_INSTANCES=20
