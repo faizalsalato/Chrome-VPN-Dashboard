@@ -7,6 +7,7 @@ const cloakbrowser = require('./cloakbrowser.service');
 const NGINX_SITES_PATH = '/etc/nginx/sites-available';
 const NGINX_ENABLED_PATH = '/etc/nginx/sites-enabled';
 const CERT_LIVE_PATH = '/etc/letsencrypt/live';
+const CERTBOT_ACCOUNTS_PATH = '/etc/letsencrypt/accounts';
 const DOMAIN = process.env.DOMAIN || 'sakr.ath.cx';
 const CERTBOT_EMAIL = process.env.CERTBOT_EMAIL || `admin@${DOMAIN}`;
 
@@ -73,6 +74,40 @@ const CDP_LOCATIONS = (port, publicHost, wsScheme) =>
       `127.0.0.1:${port}`
     ))
     .join('');
+
+/**
+ * Qual conta do Let's Encrypt o certbot deve usar.
+ *
+ * Sem --account, o certbot --non-interactive recusa-se a escolher quando o
+ * host já tem mais de uma conta registada ("Please choose an account") — o
+ * mesmo que parou o instalador. A escolha é feita lendo os diretórios de
+ * contas (<servidor>/<caminho>/<conta>/regr.json), sem depender do formato
+ * humano do `certbot accounts list`: prefere a conta com o email informado;
+ * senão, a mais recente (maior "created"). Sem nenhuma conta, devolve null e o
+ * certbot cria a primeira com -m.
+ *
+ * Pura (recebe o conteúdo já lido): o chamador lê os arquivos.
+ *
+ * @param {Array<{name: string, regr: string}>} accounts
+ * @param {string} email
+ * @returns {string|null} nome da conta ou null
+ */
+function selectCertbotAccount(accounts, email) {
+  let latest = null;
+  for (const { name, regr } of accounts) {
+    let data;
+    try {
+      data = JSON.parse(regr);
+    } catch (err) {
+      continue;
+    }
+    if (data.email === email) return name;
+    if (data.created && (!latest || data.created > latest.created)) {
+      latest = { name, created: data.created };
+    }
+  }
+  return latest ? latest.name : null;
+}
 
 class NginxService {
   /**
@@ -264,10 +299,7 @@ ${this.httpBody(instance)}}
     // Generate SSL certificate with certbot
     try {
       console.log(`[${new Date().toISOString()}] [INFO] [nginx] Gerando certificado SSL para ${subdomain}...`);
-      execSync(
-        `certbot --nginx -d ${subdomain} --non-interactive --agree-tos -m ${CERTBOT_EMAIL} --redirect`,
-        { timeout: 60000, stdio: 'pipe' }
-      );
+      execSync(this._certbotCommand(subdomain), { timeout: 60000, stdio: 'pipe' });
       console.log(`[${new Date().toISOString()}] [INFO] [nginx] SSL ativo para ${subdomain}`);
     } catch (err) {
       console.warn(`[WARN] [nginx] Certbot falhou para ${subdomain}: ${err.stderr ? err.stderr.toString() : err.message}`);
@@ -313,6 +345,45 @@ ${this.httpBody(instance)}}
     }
   }
 
+  /** Todas as contas registadas, lendo os regr.json sob accounts/. */
+  _certbotAccounts() {
+    const accounts = [];
+    const walk = (dir) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (err) {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name === 'regr.json') {
+          try {
+            accounts.push({ name: path.basename(dir), regr: fs.readFileSync(full, 'utf-8') });
+          } catch (err) {
+            // Conta ilegível: ignorada; o certbot ainda pode escolher outra.
+          }
+        }
+      }
+    };
+    walk(CERTBOT_ACCOUNTS_PATH);
+    return accounts;
+  }
+
+  /**
+   * Comando do certbot para um subdomínio. Com conta já registada, não passa
+   * -m (um email diferente do da conta faz o certbot recusar); sem nenhuma
+   * conta, passa -m para criar a primeira.
+   */
+  _certbotCommand(subdomain) {
+    const base = `certbot --nginx -d ${subdomain} --non-interactive --agree-tos`;
+    const account = selectCertbotAccount(this._certbotAccounts(), CERTBOT_EMAIL);
+    return account
+      ? `${base} --redirect --account ${account}`
+      : `${base} -m ${CERTBOT_EMAIL} --redirect`;
+  }
+
   /** Habilita/desabilita o gerenciamento do nginx (NGINX_ENABLED=false => modo local). */
   _isEnabled() {
     return String(process.env.NGINX_ENABLED || 'true').toLowerCase() !== 'false';
@@ -348,3 +419,4 @@ ${this.httpBody(instance)}}
 module.exports = new NginxService();
 module.exports.PROXY_LOCATION = PROXY_LOCATION;
 module.exports.CDP_PATHS = CDP_PATHS;
+module.exports.selectCertbotAccount = selectCertbotAccount;

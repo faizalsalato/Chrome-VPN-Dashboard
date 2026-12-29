@@ -492,7 +492,46 @@ fi
 #    subdomínio NÃO é coberto aqui — cada instância pede o seu cert
 #    quando é criada pelo dashboard).
 echo "🔒 Obtendo certificado SSL..."
-certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
+# Sem --account, o certbot --non-interactive recusa-se a escolher quando o
+# host já tem mais de uma conta registada ("Please choose an account") — foi o
+# que parou esta instalação. A escolha é feita lendo os diretórios de contas
+# (/etc/letsencrypt/accounts/<servidor>/<conta>/regr.json), sem depender do
+# formato humano do `certbot accounts list`: prefere a conta com o email
+# informado; senão, a mais recente (maior "created"). Sem nenhuma conta, o
+# certbot cria a primeira e o -m volta a valer.
+CERTBOT_ACCOUNT=""
+# accounts/<servidor>/<caminho>/<conta>/regr.json: são TRÊS níveis abaixo de
+# accounts/ (o glob de dois níveis parava no <caminho>, sem regr.json).
+for acct_dir in /etc/letsencrypt/accounts/*/*/*/; do
+  [ -d "$acct_dir" ] || continue
+  regr="$acct_dir/regr.json"
+  [ -f "$regr" ] || continue
+  if [ "$(sed -n 's/.*"email": *"\([^"]*\)".*/\1/p' "$regr" | head -1)" = "$EMAIL" ]; then
+    CERTBOT_ACCOUNT=$(basename "$acct_dir")
+    break
+  fi
+done
+if [ -z "$CERTBOT_ACCOUNT" ]; then
+  latest_ts=""
+  for acct_dir in /etc/letsencrypt/accounts/*/*/*/; do
+    [ -d "$acct_dir" ] || continue
+    regr="$acct_dir/regr.json"
+    [ -f "$regr" ] || continue
+    ts=$(sed -n 's/.*"created": *"\([^"]*\)".*/\1/p' "$regr" | head -1)
+    if [ -n "$ts" ] && [ "$ts" \> "$latest_ts" ]; then
+      latest_ts="$ts"
+      CERTBOT_ACCOUNT=$(basename "$acct_dir")
+    fi
+  done
+fi
+if [ -n "$CERTBOT_ACCOUNT" ]; then
+  echo "   Certbot: usando a conta já registada $CERTBOT_ACCOUNT"
+  # A conta já tem email registado: -m só serviria para criar uma nova, e um
+  # email diferente do da conta faz o certbot recusar.
+  certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos --redirect --account "$CERTBOT_ACCOUNT"
+else
+  certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
+fi
 
 # 4. MEMORIA SWAP (uma vez: repetir o install não recria o ficheiro)
 if ! swapon --show | grep -q '/swapfile'; then
