@@ -667,12 +667,15 @@ install_browsers() {
   # painel instalado — mas exige os Dockerfiles de deploy/ e o node_modules
   # para carregar o catálogo. APP_DIR continua sendo o destino do install,
   # nunca a fonte quando o script roda do checkout.
+  # O catálogo só usa dockerode (deps de runtime, não better-sqlite3): dá
+  # para gerar um node_modules mínimo só com o que é preciso, em vez de um
+  # `npm install` completo — e é exatamente o que falta num checkout fresco.
   local app_src=""
   for candidato in "$APP_DIR" "${SCRIPT_DIR:-$PWD}"; do
     if [ -f "$candidato/src/services/browser-catalog.service.js" ] \
-       && [ -d "$candidato/node_modules" ] \
        && [ -f "$candidato/deploy/chromium-image/Dockerfile" ] \
-       && [ -f "$candidato/deploy/browser-image/Dockerfile" ]; then
+       && [ -f "$candidato/deploy/browser-image/Dockerfile" ] \
+       && [ -f "$candidato/package.json" ]; then
       app_src="$candidato"
       break
     fi
@@ -681,6 +684,24 @@ install_browsers() {
     echo "❌ Catálogo não encontrado: nem em $APP_DIR, nem no checkout do setup.sh."
     echo "   Rode ./setup.sh install primeiro, ou, no checkout, faça npm install."
     return 1
+  fi
+
+  if [ ! -d "$app_src/node_modules/dockerode" ]; then
+    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+      echo "❌ node/npm ausentes e $app_src sem node_modules. Rode ./setup.sh install primeiro."
+      return 1
+    fi
+    echo "📦 Instalando as dependências do catálogo em $app_src (só o que os navegadores precisam)..."
+    # --omit=dev --ignore-scripts: sem Jest e sem o build nativo do better-sqlite3,
+    # que o catálogo nem usa — mas sem --ignore-scripts o install trava em hosts sem toolchain.
+    (cd "$app_src" && npm install --omit=dev --ignore-scripts --no-audit --no-fund) || {
+      echo "❌ npm install falhou em $app_src. Rode './setup.sh install' ou tente de novo."
+      return 1
+    }
+    if [ ! -d "$app_src/node_modules/dockerode" ]; then
+      echo "❌ node_modules gerado, mas dockerode não apareceu em $app_src."
+      return 1
+    fi
   fi
 
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
