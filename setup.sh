@@ -720,12 +720,18 @@ install_browsers() {
   # `--all` é o padrão; com uma lista, instala só esses. CloakBrowser
   # instala só a edição free — a Pro precisa de chave e fica para /admin/.
   local resultado
-  resultado=$(cd "$app_src" && CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
+  # O nome da escolha viaja por env (SETUP_BROWSERS), não por process.argv:
+  # `node -e '...' --all` faz o Node interpretar `--all` como opção própria
+  # e morrer com "bad option" — o 0 do menu é o único caminho que passa
+  # por aqui com `--all`. `--` não resolve: desloca o argv[1] e a lista
+  # viraria undefined.
+  resultado=$(cd "$app_src" && SETUP_BROWSERS="${browsers_list:---all}" \
+    CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
     BROWSER_IMAGE="$browser_img" CHROMIUM_IMAGE="$chromium_derived" \
     node -e '
       const catalog = require("./src/services/browser-catalog.service");
       (async () => {
-        const names = process.argv[1];
+        const names = process.env.SETUP_BROWSERS || "--all";
         const wanted = names === "--all" ? null : names.split(",");
         const results = wanted ? [] : await catalog.ensureAll();
         if (wanted) {
@@ -738,7 +744,7 @@ install_browsers() {
           console.log(`[setup] ${r.browser}: ${r.image}${r.built ? " (derivada construída)" : ""}${r.already ? " (já estava)" : ""}`);
         }
       })().catch((err) => { console.error("[setup] " + err.message); process.exit(1); });
-    ' "${browsers_list:---all}") || return 1
+    ') || return 1
   printf '%s\n' "$resultado"
 
   echo "✅ Imagens prontas. A primeira instância sobe sem baixar nada."
