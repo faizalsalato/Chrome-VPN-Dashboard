@@ -1093,6 +1093,39 @@ do_status() {
 # ============================================================
 # Despacho
 # ============================================================
+# Menu principal: `bash setup.sh` sem argumentos pergunta o número da ação.
+# Com terminal, mostra o menu; sem terminal (stdin fechado), imprime a ajuda
+# e sai com erro, em vez de travar esperando uma tecla.
+MAIN_MENU_LABELS=(
+  "Instalar / atualizar o painel"
+  "Desinstalar"
+  "Trocar a porta"
+  "Trocar a senha"
+  "Instalar navegadores"
+  "Status"
+)
+MAIN_MENU_ACTIONS=(install uninstall port password browsers status)
+
+main_menu() {
+  echo "Chrome VPN Dashboard — o que fazer?"
+  local i
+  for i in "${!MAIN_MENU_LABELS[@]}"; do
+    echo "  $((i + 1))) ${MAIN_MENU_LABELS[$i]}"
+  done
+  echo "  0) Sair"
+
+  local escolha
+  while true; do
+    read -r -p "Escolha [0]: " escolha || return 1
+    case "$escolha" in
+      "") return 0 ;;                      # Enter = sair (o 0 é o default)
+      0|q|Q|s|S|quit|exit) return 0 ;;
+      1|2|3|4|5|6) return "$((escolha))" ;; # main_menu devolve o número
+      *) echo "❌ Escolha inválida: '$escolha' (digite 0 a 6)" >&2 ;;
+    esac
+  done
+}
+
 usage() {
   cat <<'USO'
 Uso: ./setup.sh <ação> [opções]
@@ -1111,9 +1144,32 @@ Ações:
                ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]
   status       Mostra unit, porta, domínio e estado do nginx.
 
-Sem ação, imprime esta ajuda.
+Sem ação (com terminal), abre o menu numerado. Sem terminal, imprime esta ajuda.
 USO
 }
+
+# Sem argumento, pergunta pelo número. Com terminal, o menu é a porta de
+# entrada; sem terminal, a ajuda sai sozinha e o script não trava.
+if [ -z "${1:-}" ] && [ -t 0 ]; then
+  main_menu
+  numero=$?
+  if [ "$numero" -ge 1 ] && [ "$numero" -le 6 ]; then
+    # main_menu devolve o número pela saída de status (1-6) e 0/EOF sai.
+    # Com argumento, o fluxo interativo dentro da ação pergunta o resto.
+    action="${MAIN_MENU_ACTIONS[$((numero - 1))]}"
+    case "$action" in
+      install)   do_install ;;
+      uninstall) do_uninstall ;;
+      port)      do_port ;;
+      password)  do_password ;;
+      browsers)  do_browsers ;;
+      status)    do_status ;;
+    esac
+    exit $?
+  fi
+  echo "👋 Até logo."
+  exit 0
+fi
 
 case "${1:-}" in
   install)   shift; do_install "$@" ;;
