@@ -1040,6 +1040,53 @@ do_password() {
 # ============================================================
 # uninstall
 # ============================================================
+# Containers e volumes de instância que este serviço cria. O prefixo é o
+# nome do container (`chrome{id}` / `gluetun{id}`, ver chrome-container.service
+# e gluetun-container.service) e do volume de perfil (`cloakbrowser-profile-{id}`,
+# cloakbrowser.service). As imagens ficam: são partilhadas e rebaixáveis.
+uninstall_service_containers() {
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    echo "   Docker indisponível — containers e volumes ficam (remova à mão)."
+    return 0
+  fi
+  local containers volumes removed=0
+  containers=$(docker ps -aq --filter name=^chrome --filter name=^gluetun 2>/dev/null)
+  if [ -n "$containers" ]; then
+    # shellcheck disable=SC2086
+    docker rm -f $containers >/dev/null 2>&1 && removed=$((removed + $(printf '%s\n' "$containers" | grep -c .)))
+    echo "   Containers chrome*/gluetun* removidos: $removed"
+  fi
+  volumes=$(docker volume ls -q 2>/dev/null | grep -E '^(cloakbrowser-profile-|cloakbrowser-bin)' || true)
+  if [ -n "$volumes" ]; then
+    # shellcheck disable=SC2086
+    docker volume rm $volumes >/dev/null 2>&1
+    echo "   Volumes de perfil removidos: $(printf '%s\n' "$volumes" | wc -l)"
+  fi
+  return 0
+}
+
+# Vhosts das instâncias (`chrome{id}` em sites-available/enabled). O vhost do
+# painel (`dashboard`) é removido no `do_uninstall` principal. Os certificados
+# das instâncias ficam — só `--purge-certs` os remove.
+uninstall_instance_vhosts() {
+  local n=0 f
+  # Os caminhos vêm de variáveis com default (sobrescrevíveis por ambiente,
+  # como NGINX_SITES_PATH/NGINX_ENABLED_PATH do nginx.service): sem isto o
+  # uninstall só funcionava no layout padrão do host.
+  local avail="${NGINX_SITES_PATH:-/etc/nginx/sites-available}"
+  local enabled="${NGINX_ENABLED_PATH:-/etc/nginx/sites-enabled}"
+  for f in "$avail"/chrome* "$enabled"/chrome*; do
+    [ -e "$f" ] || continue
+    rm -f "$f"
+    n=$((n + 1))
+  done
+  if [ "$n" -gt 0 ]; then
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx || echo "⚠️  nginx -t falhou — verifique a configuração à mão."
+    echo "   Vhosts das instâncias removidos: $n"
+  fi
+  return 0
+}
+
 do_uninstall() {
   local keep_data=0 purge_certs=0
   while [ $# -gt 0 ]; do
@@ -1054,8 +1101,9 @@ do_uninstall() {
 
   require_root
 
-  # Só remove o que o setup.sh instalou: unit, vhost raiz, /opt e o log.
-  # Docker/Node/nginx/certbot e as contas do Let's Encrypt ficam.
+  # Apaga TUDO que o serviço criou: unit, vhosts, containers, volumes de
+  # perfil, /opt e o log. Docker/Node/nginx/certbot e as contas do Let's
+  # Encrypt ficam — e as imagens Docker também (rebaixáveis, sem dados).
   echo "🗑️  Desinstalando $SERVICE_NAME..."
   # Ler o domínio ANTES de remover unit/vhost — --purge-certs depende dele.
   local dominio=""
@@ -1076,6 +1124,9 @@ do_uninstall() {
     echo "   Vhost do painel removido."
   fi
   pkill -f "$APP_DIR.*node src/server.js" 2>/dev/null || true
+
+  uninstall_service_containers || true
+  uninstall_instance_vhosts || true
 
   if [ -d "$APP_DIR" ]; then
     if [ "$keep_data" = "1" ] && [ -d "$APP_DIR/data" ]; then
@@ -1109,11 +1160,14 @@ usage_uninstall() {
 Uso: ./setup.sh uninstall [--keep-data] [--purge-certs]
 
   --keep-data    Copia $APP_DIR/data para /root/<serviço>-data-<timestamp>
-                 antes de apagar /opt/chrome-vpn-dashboard.
+                 antes de apagar /opt/chrome-vpn-dashboard. Sem isto o
+                 banco com as instâncias é apagado.
   --purge-certs  Remove o certificado do domínio do painel (certbot delete).
                  As contas do Let's Encrypt ficam intactas.
 
-Sem opções, apaga /opt/chrome-vpn-dashboard (incluindo data/) e o log.
+Sempre apaga: unit, vhosts (painel + instâncias chrome*), containers
+chrome*/gluetun*, volumes de perfil (cloakbrowser-profile-*, cloakbrowser-bin),
+/opt/chrome-vpn-dashboard e o log. As imagens Docker ficam.
 USO
 }
 
