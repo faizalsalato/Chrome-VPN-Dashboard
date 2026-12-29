@@ -77,8 +77,15 @@ const SEED_MIN = 10000;
 const SEED_MAX = 99999;
 // Perfil persistente (cookies/login) montado neste caminho por um volume.
 const PROFILE_DIR = '/profile';
-// Binário do CloakBrowser que vem NA IMAGEM (o vendor publicou-o quando a
-// imagem foi construída). É o binário da edição "antiga" (sem chave).
+// Binário do CloakBrowser (o wrapper o baixa para `~/.cloakbrowser`, que é
+// `/root/.cloakbrowser` como root). A imagem oficial já NÃO vem com o binário
+// dentro: o Dockerfile do upstream diz "No binary in the image: it downloads
+// on first launch". Sem chave válida, `cloakbrowser install` nem chega a
+// baixar — o `exec` antigo apontava para um caminho que não existia e o
+// container morria no arranque, com `startInstance` relatando sucesso.
+// O glob cobre as duas formas do diretório: `chromium-<versão>` (antiga) e
+// `chromium-<versão>-pro` (a que o wrapper grava hoje, ver `get_binary_dir`
+// em cloakbrowser/config.py do upstream).
 const CHROME_BINARY = '/root/.cloakbrowser/chromium-*/chrome';
 // Cache do binário MAIS RECENTE, usado pela edição "nova" (com licença).
 //
@@ -391,11 +398,12 @@ class CloakBrowserService {
   /**
    * Passo que garante o binário MAIS RECENTE (só na edição "nova").
    *
-   * A imagem traz o binário publicado quando ela foi construída; a licença Pro
-   * vale para o binário mais recente, que o wrapper baixa com a chave. O
-   * download acontece uma vez (o cache está num volume) e, se falhar — chave
-   * inválida, rede, etc. —, o binário da imagem é usado na mesma: o perfil
-   * nunca fica sem navegador.
+   * A imagem NÃO traz o binário publicado quando ela foi construída — o
+   * upstream baixa-o no primeiro arranque, com a chave. A licença Pro vale
+   * para o binário mais recente, que o wrapper baixa com a chave. O download
+   * acontece uma vez (o cache está num volume) e, se falhar — chave inválida,
+   * rede, etc. —, o binário da imagem é usado na mesma: o perfil nunca fica
+   * sem navegador.
    */
   installCommand() {
     return [
@@ -403,6 +411,27 @@ class CloakBrowserService {
         ` || echo "[WARN] install do binario mais recente falhou (ver /tmp/cloak-install.log)"`,
       `CLOAK_BIN=$(ls -d ${CACHE_DIR}/chromium-*/chrome 2>/dev/null | sort -V | tail -1)`,
       `[ -x "$CLOAK_BIN" ] || CLOAK_BIN=$(ls -d ${CHROME_BINARY} | sort -V | tail -1)`,
+      `echo "[INFO] binario do CloakBrowser: $CLOAK_BIN"`
+    ].join('\n');
+  }
+
+  /**
+   * Passo que garante o binário SEM chave: o `cloakbrowser install` é o único
+   * caminho que o wrapper tem para baixar (a imagem já não traz o binário), e
+   * sem chave válida ele falha com "No CloakBrowser license key". Sem este
+   * passo, o `exec` do comando apontava para um caminho que não existia e o
+   * container morria no arranque. Com chave grátis (ou Pro) o download entra
+   * em `/root/.cloakbrowser/chromium-*-pro/chrome` e o arranque segue.
+   *
+   * `CLOAKBROWSER_CACHE_DIR` NÃO é posto aqui de propósito: sem ele o wrapper
+   * usa o cache default (`~/.cloakbrowser`), que é onde o `exec` procura.
+   */
+  ensureBinaryCommand() {
+    return [
+      `cloakbrowser install >/tmp/cloak-install.log 2>&1` +
+        ` || echo "[WARN] install do binario falhou (ver /tmp/cloak-install.log)"`,
+      `CLOAK_BIN=$(ls -d ${CHROME_BINARY} 2>/dev/null | sort -V | tail -1)`,
+      `[ -x "$CLOAK_BIN" ] || { echo "[ERROR] binario do CloakBrowser nao encontrado em ${CHROME_BINARY}" >&2; exit 1; }`,
       `echo "[INFO] binario do CloakBrowser: $CLOAK_BIN"`
     ].join('\n');
   }
@@ -423,7 +452,11 @@ class CloakBrowserService {
     const pro = this.editionOf(config) === 'pro';
     const parts = [
       'exec',
-      pro ? '"$CLOAK_BIN"' : CHROME_BINARY,
+      // Ambas as edições passam pelo `$CLOAK_BIN`: o binário NÃO vem na imagem
+      // (o upstream o baixa no primeiro arranque, com a chave), então o caminho
+      // só existe depois do passo de install. Sem ele, o glob antigo expandia
+      // para o literal `/root/.cloakbrowser/chromium-*/chrome` e o `exec` morria.
+      '"$CLOAK_BIN"',
       '--no-sandbox',
       // Esconde o infobar amarelo "You are using an unsupported command-line
       // flag: --no-sandbox" que o Chromium mostra em modo headed. É obrigatório
@@ -454,8 +487,9 @@ class CloakBrowserService {
       HOME_URL
     ];
     const steps = [this.routerCommand(), this.policyCommand()];
-    // A edição "nova" precisa do binário mais recente antes de arrancar.
-    if (pro) steps.push(this.installCommand());
+    // Ambas as edições precisam do binário baixado antes de arrancar: a Pro
+    // usa o cache partilhado, a free o cache default da imagem.
+    steps.push(pro ? this.installCommand() : this.ensureBinaryCommand());
     steps.push(parts.join(' '));
     return ['/bin/sh', '-lc', steps.join('\n')];
   }
