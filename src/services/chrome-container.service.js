@@ -223,7 +223,17 @@ class ChromeContainerService {
   buildHostConfig(config) {
     const hostConfig = {
       ShmSize: SHM_SIZE[config.browser] || SHM_SIZE.chromium,
-      RestartPolicy: { Name: 'unless-stopped' }
+      // O CloakBrowser Pro não pode reiniciar sozinho: uma tentativa com o seat
+      // da chave já ocupado sai com o código 76 ("session limit reached") e, com
+      // `unless-stopped`, o Docker reinicia o container em loop — cada reinício
+      // volta a segurar o seat por mais tempo (plano free/solo: até 4 min por
+      // kill), então a chave nunca liberta e a instância parece "não arrancar".
+      // Sem RestartPolicy o container sai e fica parado; quem sobe de novo é o
+      // dashboard (start/restart), com o seat já livre.
+      // Os outros navegadores mantêm `unless-stopped` (crash isolado volta sozinho).
+      ...(cloakbrowser.isCloakBrowser(config.browser)
+        ? {}
+        : { RestartPolicy: { Name: 'unless-stopped' } })
     };
 
     if (config.type === 'vpn') {
@@ -363,6 +373,12 @@ class ChromeContainerService {
     }
 
     const hostConfig = info.HostConfig || {};
+    // O CloakBrowser Pro não reinicia sozinho (ver buildHostConfig: 76 em loop).
+    // Um container antigo, com RestartPolicy, tem de ser recriado — senão a
+    // correção nunca entra em vigor.
+    if (cloakbrowser.isCloakBrowser(config.browser)
+      && hostConfig.RestartPolicy && hostConfig.RestartPolicy.Name) return false;
+
     if (config.type === 'vpn') {
       if (hostConfig.NetworkMode !== `container:${config.gluetunName}`) return false;
     } else if (hostConfig.NetworkMode === `container:${config.gluetunName}`) {
