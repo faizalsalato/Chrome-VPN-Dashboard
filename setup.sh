@@ -71,6 +71,14 @@ valid_pass() {
   [ ${#1} -ge 8 ]
 }
 
+# Token da página /admin/: 12+ caracteres de [A-Za-z0-9._-], sem espaços, `=`
+# nem aspas. Vai em `Environment=` do systemd e na URL (?token=), por isso
+# nada de caractere especial.
+valid_admin_token() {
+  [ ${#1} -ge 12 ] || return 1
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]+$'
+}
+
 # --- Utilitários ------------------------------------------------------
 # Tudo aqui mexe em apt, systemd e nginx: sem root o script para no meio.
 require_root() {
@@ -200,6 +208,7 @@ do_install() {
   EMAIL_ARG=""
   ADMIN_USER_ARG=""
   ADMIN_PASS_ARG=""
+  ADMIN_TOKEN_ARG=""
   SENHA_GERADA=0
   ASSUME_YES="${ASSUME_YES:-0}"
 
@@ -215,6 +224,8 @@ do_install() {
       --admin-user=*)  ADMIN_USER_ARG="${1#*=}"; shift ;;
       --admin-pass)    ADMIN_PASS_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
       --admin-pass=*)  ADMIN_PASS_ARG="${1#*=}"; shift ;;
+      --admin-token)   ADMIN_TOKEN_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --admin-token=*) ADMIN_TOKEN_ARG="${1#*=}"; shift ;;
       --yes|-y)    ASSUME_YES=1; shift ;;
       --no-browsers) NO_BROWSERS=1; shift ;;
       --no-browsers=*) NO_BROWSERS="${1#*=}"; shift ;;
@@ -348,12 +359,46 @@ do_install() {
     exit 1
   fi
 
+  # Token da página /admin/ (instâncias, proxies e versões, sem login). É
+  # digitado, nunca gerado: quem tem ele entra direto, por isso não pode ser o
+  # valor fixo que vivia no código. Precedência: --admin-token > ADMIN_PAGE_TOKEN
+  # do ambiente > pergunta (com terminal). Sem terminal e sem flag, para.
+  ADMIN_PAGE_TOKEN="${ADMIN_TOKEN_ARG:-${ADMIN_PAGE_TOKEN:-}}"
+  if [ -z "$ADMIN_PAGE_TOKEN" ]; then
+    if [ -t 0 ]; then
+      echo
+      echo "🔑 Token da página /admin/ (versões, instâncias e proxies)"
+      echo "   Escreva um token que só você saiba (12+ caracteres, letras, números, . _ -)."
+      echo "   Entre com: https://$BASE_DOMAIN/admin/?token=<token>"
+      while true; do
+        if ! read -r -p "   Token: " resposta_token; then
+          echo
+          echo "❌ Entrada encerrada sem token informado."
+          exit 1
+        fi
+        if valid_admin_token "$resposta_token"; then
+          ADMIN_PAGE_TOKEN="$resposta_token"
+          break
+        fi
+        echo "   ✗ Token inválido (12+ caracteres: letras, números, . _ -)."
+      done
+    else
+      echo "❌ Token da /admin/ não informado. Use: ADMIN_PAGE_TOKEN=<token> $0 install --yes  (ou --admin-token <token>)"
+      exit 1
+    fi
+  fi
+  if ! valid_admin_token "$ADMIN_PAGE_TOKEN"; then
+    echo "❌ Token inválido: 12+ caracteres (letras, números, . _ -)."
+    exit 1
+  fi
+
   echo "🚀 Dashboard Chrome/VPN - Instalação e Deploy"
   echo "================================================"
   echo "   Domínio : $BASE_DOMAIN"
   echo "   Email   : $EMAIL"
   echo "   Painel  : porta $PORT  |  instâncias: $BASE_PORT+id"
   echo "   Login   : $ADMIN_USER / $ADMIN_PASS"
+  echo "   /admin/ : https://$BASE_DOMAIN/admin/?token=$ADMIN_PAGE_TOKEN"
   if [ "$SENHA_GERADA" = "1" ]; then
     echo "   ⚠️  Senha gerada agora — guarde-a: não é mostrada outra vez."
   fi
@@ -448,6 +493,7 @@ JWT_SECRET=${JWT_SECRET:-$(openssl rand -hex 32)}
 SESSION_EXPIRY=${SESSION_EXPIRY:-86400}
 ADMIN_USER=${ADMIN_USER:-admin}
 ADMIN_PASS=${ADMIN_PASS:-admin123}
+ADMIN_PAGE_TOKEN=$ADMIN_PAGE_TOKEN
 NGINX_ENABLED=true
 PROXY_INJECTOR_BASE_PORT=$PROXY_INJECTOR_BASE_PORT
 CERTBOT_EMAIL=$EMAIL
@@ -496,6 +542,7 @@ Environment=JWT_SECRET=${JWT_SECRET:-change-this-secret}
 Environment=SESSION_EXPIRY=${SESSION_EXPIRY:-86400}
 Environment=ADMIN_USER=${ADMIN_USER:-admin}
 Environment=ADMIN_PASS=${ADMIN_PASS:-admin123}
+Environment=ADMIN_PAGE_TOKEN=$ADMIN_PAGE_TOKEN
 Environment=NGINX_ENABLED=true
 Environment=PROXY_INJECTOR_BASE_PORT=$PROXY_INJECTOR_BASE_PORT
 Environment=CERTBOT_EMAIL=$EMAIL
@@ -612,7 +659,10 @@ EOF
   echo "  tail -f $LOG_FILE                   # Ver logs"
   echo ""
   echo "🔐 Login do painel: ${ADMIN_USER} / ${ADMIN_PASS}"
+  echo "   /admin/   : https://$BASE_DOMAIN/admin/?token=$ADMIN_PAGE_TOKEN"
+  echo "   /versões  : https://$BASE_DOMAIN/admin/versoes?token=$ADMIN_PAGE_TOKEN"
   echo "   Para trocar a senha depois: ./setup.sh password"
+  echo "   Para trocar o token depois: ./setup.sh token"
   echo "   Para trocar a porta depois: ./setup.sh port <nova-porta>"
   echo "   Para instalar os navegadores depois: ./setup.sh browsers"
 }
@@ -1085,6 +1135,65 @@ do_password() {
 }
 
 # ============================================================
+# token — token da página /admin/
+# ============================================================
+# Sem argumento, mostra o token atual (do unit). Com --token <valor>, troca:
+# o unit é a fonte da verdade, e o cookie que a página grava é um HMAC do
+# token — trocar o token invalida as sessões abertas.
+do_token() {
+  local novo=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --token)   novo="${2:-}"; shift 2 2>/dev/null || shift ;;
+      --token=*) novo="${1#*=}"; shift ;;
+      --*) echo "❌ Opção desconhecida: $1 (use ./setup.sh token [--token <valor>])" >&2; return 1 ;;
+      *) echo "❌ Uso: ./setup.sh token [--token <valor>]" >&2; return 1 ;;
+    esac
+  done
+
+  require_root
+  [ -f "$UNIT_FILE" ] || { echo "❌ Não instalado: unit não encontrado ($UNIT_FILE). Rode ./setup.sh install primeiro."; return 1; }
+
+  local atual
+  atual=$(unit_env ADMIN_PAGE_TOKEN || true)
+
+  if [ -z "$novo" ]; then
+    if [ -z "$atual" ]; then
+      echo "❌ Nenhum token no unit (instalação antiga?). Digite um: ./setup.sh token --token <valor>"
+      return 1
+    fi
+    echo "🔑 Token atual da /admin/: $atual"
+    local dominio
+    dominio=$(current_domain 2>/dev/null || echo "<domínio>")
+    echo "   https://$dominio/admin/?token=$atual"
+    echo "   Para trocar: ./setup.sh token --token <valor>"
+    return 0
+  fi
+
+  if ! valid_admin_token "$novo"; then
+    echo "❌ Token inválido: 12+ caracteres (letras, números, . _ -)."
+    return 1
+  fi
+
+  set_unit_env ADMIN_PAGE_TOKEN "$novo"
+  if [ -f "$APP_DIR/.env" ] && grep -q '^ADMIN_PAGE_TOKEN=' "$APP_DIR/.env"; then
+    sed -i "s|^ADMIN_PAGE_TOKEN=.*|ADMIN_PAGE_TOKEN=$novo|" "$APP_DIR/.env"
+  fi
+  systemctl daemon-reload
+  systemctl restart "$SERVICE_NAME"
+
+  if systemctl is-active --quiet "$SERVICE_NAME"; then
+    local dominio
+    dominio=$(current_domain 2>/dev/null || echo "<domínio>")
+    echo "✅ Token da /admin/ atualizado."
+    echo "🔑 https://$dominio/admin/?token=$novo"
+  else
+    echo "❌ Token gravado, mas o serviço não subiu. Verifique: journalctl -u $SERVICE_NAME -n 50"
+    return 1
+  fi
+}
+
+# ============================================================
 # uninstall
 # ============================================================
 # Containers e volumes de instância que este serviço cria. O prefixo é o
@@ -1234,6 +1343,13 @@ do_status() {
     echo "  Unit    : $(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo 'inativo')"
     echo "  Email   : $(unit_env CERTBOT_EMAIL 2>/dev/null || echo '—')"
     echo "  Login   : $(unit_env ADMIN_USER 2>/dev/null || echo '—') (senha oculta)"
+    local tok
+    tok=$(unit_env ADMIN_PAGE_TOKEN 2>/dev/null || true)
+    if [ -n "$tok" ] && [ "$dominio" != "—" ]; then
+      echo "  /admin/ : https://$dominio/admin/?token=$tok"
+    else
+      echo "  /admin/ : sem token no unit (./setup.sh token)"
+    fi
   else
     echo "  Unit    : não instalado"
   fi
@@ -1267,9 +1383,10 @@ MAIN_MENU_LABELS=(
   "Trocar a porta"
   "Trocar a senha"
   "Instalar navegadores"
+  "Token da /admin/"
   "Status"
 )
-MAIN_MENU_ACTIONS=(install uninstall port password browsers status)
+MAIN_MENU_ACTIONS=(install uninstall port password browsers token status)
 
 main_menu() {
   echo "Chrome VPN Dashboard — o que fazer?"
@@ -1285,8 +1402,8 @@ main_menu() {
     case "$escolha" in
       "") return 0 ;;                      # Enter = sair (o 0 é o default)
       0|q|Q|s|S|quit|exit) return 0 ;;
-      1|2|3|4|5|6) return "$((escolha))" ;; # main_menu devolve o número
-      *) echo "❌ Escolha inválida: '$escolha' (digite 0 a 6)" >&2 ;;
+      1|2|3|4|5|6|7) return "$((escolha))" ;; # main_menu devolve o número
+      *) echo "❌ Escolha inválida: '$escolha' (digite 0 a 7)" >&2 ;;
     esac
   done
 }
@@ -1305,9 +1422,11 @@ Ações:
                ./setup.sh port 8080
   password     Troca a senha do painel (banco + unit).
                ./setup.sh password [--admin-pass <senha>] [--admin-user <nome>]
+  token        Mostra ou troca o token da página /admin/ (unit + reinício).
+               ./setup.sh token [--token <valor>]
   browsers    Instala as imagens dos navegadores (gluetun + navegadores).
                ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]
-  status       Mostra unit, porta, domínio e estado do nginx.
+  status       Mostra unit, porta, domínio, URL da /admin/ e estado do nginx.
 
 Sem ação (com terminal), abre o menu numerado. Sem terminal, imprime esta ajuda.
 USO
@@ -1321,7 +1440,7 @@ if [ -z "${1:-}" ] && [ -t 0 ]; then
   # pela saída de status e 0/EOF sai. O resto é interativo dentro da ação.
   numero=0
   main_menu || numero=$?
-  if [ "$numero" -ge 1 ] && [ "$numero" -le 6 ]; then
+  if [ "$numero" -ge 1 ] && [ "$numero" -le 7 ]; then
     action="${MAIN_MENU_ACTIONS[$((numero - 1))]}"
     case "$action" in
       install)   do_install ;;
@@ -1329,6 +1448,7 @@ if [ -z "${1:-}" ] && [ -t 0 ]; then
       port)      do_port ;;
       password)  do_password ;;
       browsers)  do_browsers ;;
+      token)     do_token ;;
       status)    do_status ;;
     esac
     exit $?
@@ -1343,6 +1463,7 @@ case "${1:-}" in
   port)      shift; do_port "$@" ;;
   password)  shift; do_password "$@" ;;
   browsers)  shift; do_browsers "$@" ;;
+  token)     shift; do_token "$@" ;;
   status)    shift; do_status "$@" ;;
   --help|-h|help) usage ;;
   "")        usage; exit 1 ;;

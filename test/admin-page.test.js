@@ -15,6 +15,7 @@ const path = require('path');
 process.env.ADMIN_PAGE_TOKEN = 'sakarutel';
 
 const adminAuth = require('../src/middleware/admin-auth.middleware');
+const jwt = require('jsonwebtoken');
 
 /** App mínimo que reproduz o gate do server.js sem subir Docker nem banco. */
 function buildApp() {
@@ -22,6 +23,7 @@ function buildApp() {
   app.use(express.json());
 
   const ADMIN_HTML = path.join(__dirname, '..', 'src', 'admin', 'index.html');
+  const VERSOES_HTML = path.join(__dirname, '..', 'src', 'admin', 'versoes.html');
   const fs = require('fs');
 
   app.get('/admin', (req, res, next) => {
@@ -51,6 +53,16 @@ function buildApp() {
     }
 
     fs.readFile(ADMIN_HTML, 'utf-8', (err, html) => {
+      if (err) return res.status(500).send('erro');
+      res.type('html').send(html);
+    });
+  });
+
+  app.get('/admin/versoes', (req, res) => {
+    if (!adminAuth.hasSession(req) && !adminAuth.hasPanelJwt(req)) {
+      return res.status(401).type('html').send('<h1>Acesso restrito</h1>');
+    }
+    fs.readFile(VERSOES_HTML, 'utf-8', (err, html) => {
       if (err) return res.status(500).send('erro');
       res.type('html').send(html);
     });
@@ -125,6 +137,36 @@ describe('página /admin/ — gate do token', () => {
   });
 });
 
+describe('página /admin/versoes', () => {
+  let app;
+  beforeEach(() => { app = buildApp(); });
+
+  it('sem sessão e sem JWT: 401, sem HTML', async () => {
+    const res = await request(app).get('/admin/versoes');
+    expect(res.status).toBe(401);
+    expect(res.text).not.toContain('Versões dos navegadores');
+  });
+
+  it('com JWT do login do painel: serve a página', async () => {
+    const token = jwt.sign({ id: 1, username: 'admin' }, process.env.JWT_SECRET || 'sakaru');
+    const res = await request(app).get('/admin/versoes').set('Authorization', 'Bearer ' + token);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Versões dos navegadores');
+    expect(res.text).toContain('/api/admin/versions');
+    expect(res.text).toContain('Atualizar imagem');
+  });
+
+  it('com cookie de sessão da /admin/: serve a página', async () => {
+    const login = await request(app).get('/admin/?token=sakarutel');
+    const session = (login.headers['set-cookie'] || [])
+      .find((c) => c.startsWith('admin_page='))
+      .split(';')[0];
+    const res = await request(app).get('/admin/versoes').set('Cookie', session);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Versões dos navegadores');
+  });
+});
+
 describe('API /api/admin — autenticação', () => {
   let app;
   beforeEach(() => { app = buildApp(); });
@@ -160,6 +202,18 @@ describe('API /api/admin — autenticação', () => {
     const res = await request(app).get('/api/admin/ping').set('Cookie', 'admin_page=deadbeef');
     expect(res.status).toBe(401);
   });
+
+  it('JWT do login do painel: passa sem cookie nem X-Admin-Token', async () => {
+    const token = jwt.sign({ id: 1, username: 'admin' }, process.env.JWT_SECRET || 'sakaru');
+    const res = await request(app).get('/api/admin/ping').set('Authorization', 'Bearer ' + token);
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+  });
+
+  it('JWT inválido: 401', async () => {
+    const res = await request(app).get('/api/admin/ping').set('Authorization', 'Bearer lixo');
+    expect(res.status).toBe(401);
+  });
 });
 
 describe('admin-auth.middleware — unidade', () => {
@@ -182,5 +236,12 @@ describe('admin-auth.middleware — unidade', () => {
     expect(adminAuth.readCookie(req, 'admin_page')).toBe('xyz');
     expect(adminAuth.readCookie(req, 'naoexiste')).toBe(null);
     expect(adminAuth.readCookie({ headers: {} }, 'admin_page')).toBe(null);
+  });
+
+  it('hasPanelJwt aceita o JWT do login e recusa o resto', () => {
+    const token = jwt.sign({ id: 1, username: 'admin' }, process.env.JWT_SECRET || 'sakaru');
+    expect(adminAuth.hasPanelJwt({ headers: { authorization: 'Bearer ' + token } })).toBe(true);
+    expect(adminAuth.hasPanelJwt({ headers: { authorization: 'Bearer lixo' } })).toBe(false);
+    expect(adminAuth.hasPanelJwt({ headers: {} })).toBe(false);
   });
 });

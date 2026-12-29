@@ -53,10 +53,12 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 // Fica em src/admin/ (fora de public/) de propósito: o express.static não a
 // alcança, então o HTML nunca é servido sem passar pelo gate do token.
 //
-// Fluxo: /admin/?token=sakarutel -> valida -> grava cookie httpOnly -> redireciona
+// Fluxo: /admin/?token=… -> valida -> grava cookie httpOnly -> redireciona
 // para /admin/ limpo. O token sai da URL no primeiro acesso (não fica em
-// histórico, Referer nem log de proxy).
+// histórico, Referer nem log de proxy). /admin/versoes também aceita o JWT do
+// login do painel (Authorization: Bearer), sem token na URL.
 const ADMIN_HTML = path.join(__dirname, 'admin', 'index.html');
+const VERSOES_HTML = path.join(__dirname, 'admin', 'versoes.html');
 
 // O Express, por padrão, trata "/admin/" como igual a "/admin". Sem esta
 // checagem, a rota de redirect abaixo captura "/admin/" também e a página entra
@@ -101,6 +103,24 @@ app.get('/admin/', (req, res, next) => {
   }
 
   fs.readFile(ADMIN_HTML, 'utf-8', (err, html) => {
+    if (err) return next(err);
+    res.type('html').send(html);
+  });
+});
+
+// /admin/versoes: mesmas regras da /admin/, mas o JWT do login do painel também
+// abre (o usuário já logado no dashboard não precisa colar token na URL).
+// Sem sessão e sem JWT: 401 com a dica do token.
+app.get('/admin/versoes', (req, res, next) => {
+  if (!adminAuth.hasSession(req) && !adminAuth.hasPanelJwt(req)) {
+    return res.status(401).type('html').send(
+      '<!DOCTYPE html><meta charset="utf-8"><title>401</title>' +
+      '<div style="font:15px system-ui;max-width:460px;margin:80px auto;color:#e6edf3;background:#0d1117;padding:0">' +
+      '<h1 style="font-size:18px">Acesso restrito</h1>' +
+      '<p style="color:#8b949e">Faça login no painel ou abra a página /admin/ com <code>?token=…</code> na URL.</p></div>'
+    );
+  }
+  fs.readFile(VERSOES_HTML, 'utf-8', (err, html) => {
     if (err) return next(err);
     res.type('html').send(html);
   });

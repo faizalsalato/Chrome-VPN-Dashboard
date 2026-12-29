@@ -3,7 +3,7 @@ const crypto = require('crypto');
 /**
  * Autenticação da página /admin/ por token compartilhado.
  *
- * O token vem em `?token=sakarutel`. Três decisões que valem explicação:
+ * O token vem em `?token=…`. Três decisões que valem explicação:
  *
  * 1. O token NÃO fica na URL depois do primeiro acesso. Ele é trocado por um
  *    cookie httpOnly e o browser é redirecionado para /admin/ limpo. Token em
@@ -17,7 +17,11 @@ const crypto = require('crypto');
  *    prefixo correto pelo tempo de resposta.
  */
 
-const TOKEN = process.env.ADMIN_PAGE_TOKEN || 'sakarutel';
+// Sem fallback fixo: antes vivia um valor no código, então qualquer um que
+// lesse o repositório entrava no /admin/ de qualquer host. Sem env, a página
+// só abre com o login do painel (JWT) — e o setup.sh escreve ADMIN_PAGE_TOKEN
+// no unit.
+const TOKEN = String(process.env.ADMIN_PAGE_TOKEN || '').trim();
 const COOKIE_NAME = 'admin_page';
 const COOKIE_MAX_AGE = 12 * 60 * 60; // 12h
 
@@ -33,9 +37,9 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-/** O token informado confere? */
+/** O token informado confere? Sem token configurado, nada confere. */
 function tokenMatches(candidate) {
-  if (!candidate) return false;
+  if (!TOKEN || !candidate) return false;
   return safeEqual(candidate, TOKEN);
 }
 
@@ -55,17 +59,30 @@ function readCookie(req, name) {
 
 /** A requisição já tem sessão de admin válida? */
 function hasSession(req) {
+  if (!TOKEN) return false; // HMAC com chave vazia seria computável por qualquer um.
   const cookie = readCookie(req, COOKIE_NAME);
   if (!cookie) return false;
   return safeEqual(cookie, cookieValue());
 }
 
+/** O cabeçalho Authorization traz um JWT válido do painel? */
+function hasPanelJwt(req) {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
+  const authService = require('../services/auth.service');
+  return authService.verifyToken(header.slice('Bearer '.length).trim()) !== null;
+}
+
 /**
  * Middleware das rotas /api/admin/*.
- * Aceita o cookie de sessão ou o token cru no cabeçalho `X-Admin-Token`.
+ * Aceita, em ordem: cookie de sessão da /admin/, JWT do login do painel
+ * (`Authorization: Bearer`, o mesmo token do frontend) ou o token cru no
+ * cabeçalho `X-Admin-Token`. O JWT faz o `/admin/versoes` funcionar sem token
+ * na URL.
  */
 function requireAdmin(req, res, next) {
   if (hasSession(req)) return next();
+  if (hasPanelJwt(req)) return next();
 
   const header = req.headers['x-admin-token'];
   if (tokenMatches(header)) return next();
@@ -83,6 +100,7 @@ module.exports = {
   cookieValue,
   tokenMatches,
   hasSession,
+  hasPanelJwt,
   readCookie,
   requireAdmin
 };

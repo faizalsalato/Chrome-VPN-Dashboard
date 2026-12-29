@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Versões dos navegadores — Chrome VPN Dashboard</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1c2128;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #2f81f7;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 24px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+       margin: 0 0 12px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .wrap { max-width: 1000px; margin: 0 auto; }
+
+  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--border); background: var(--panel);
+  }
+
+  button {
+    font: inherit; font-size: 13px; cursor: pointer;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 12px; transition: background .12s, border-color .12s;
+  }
+  button:hover:not(:disabled) { background: #262c36; border-color: #484f58; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #1f6feb; }
+  button.danger { color: var(--bad); border-color: #5a2020; }
+  button.danger:hover:not(:disabled) { background: #2d1517; }
+
+  section { margin-bottom: 32px; }
+
+  #toast {
+    position: fixed; bottom: 24px; right: 24px; z-index: 50;
+    display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
+  }
+  .toast {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px; padding: 10px 14px; font-size: 13px;
+    max-width: 420px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+    animation: slide .18s ease-out;
+  }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.bad { border-left-color: var(--bad); }
+  @keyframes slide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); font-size: 12px; }
+
+  /* Versoes (mesma linguagem da pagina /admin/) */
+  .vcard {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px 18px;
+  }
+  .vcard + .vcard { margin-top: 12px; }
+  .vhead {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+  }
+  .vhead .name { font-weight: 600; font-size: 14px; }
+  .vhead .img { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .vrow {
+    display: grid; grid-template-columns: 170px 1fr; gap: 8px 14px;
+    font-size: 13px; padding: 5px 0; border-top: 1px solid #21262d;
+  }
+  .vrow .k { color: var(--muted); font-size: 12px; }
+  .vrow .v { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 4px;
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em;
+  }
+  .badge.ok { background: #12351f; color: #56d364; }
+  .badge.new { background: #3d2f1f; color: #e3b341; }
+  .badge.unknown { background: #2d2d2d; color: #8b949e; }
+  .vnote { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.45; }
+  .vnote b { color: var(--text); font-weight: 500; }
+  .vactions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>Versões dos navegadores</h1>
+  <div class="sub">Chrome VPN Dashboard · instalado, stable do upstream e digest no registry</div>
+
+  <div class="bar">
+    <span class="pill" id="pill-updated">—</span>
+    <button id="btn-refresh" class="primary">Atualizar</button>
+    <button id="btn-check" class="primary">Verificar agora</button>
+    <a href="/admin/" style="color:var(--muted);font-size:13px;text-decoration:none">← voltar à administração</a>
+  </div>
+
+  <section>
+    <h2>Navegadores</h2>
+    <div id="versions-box">
+      <div class="vcard"><div class="vnote">Carregando…</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>CloakBrowser</h2>
+    <div id="cloak-box">
+      <div class="vcard"><div class="vnote">Carregando…</div></div>
+    </div>
+  </section>
+
+</div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- utilidades
+  function el(id) { return document.getElementById(id); }
+
+  function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function toast(msg, kind) {
+    var box = document.createElement('div');
+    box.className = 'toast ' + (kind || '');
+    box.textContent = msg;
+    el('toast').appendChild(box);
+    setTimeout(function () { box.remove(); }, 5000);
+  }
+
+  // --------------------------------------------------------------------- API
+  // Aceita o cookie httpOnly da /admin/ e o JWT do login do painel (guardado
+  // pelo frontend em localStorage, chave dashboard_token). Se a sessao cair,
+  // o servidor pede o token de novo.
+  function api(path, options) {
+    var opts = options || {};
+    var headers = { 'Content-Type': 'application/json' };
+    var token = null;
+    try { token = window.localStorage && window.localStorage.getItem('dashboard_token'); } catch (err) {}
+    if (token) headers.Authorization = 'Bearer ' + token;
+
+    var init = {
+      method: opts.method || 'GET',
+      credentials: 'same-origin',
+      headers: headers
+    };
+    if (opts.body !== undefined) init.body = JSON.stringify(opts.body);
+
+    return fetch(path, init).then(function (res) {
+      if (res.status === 401) {
+        document.body.innerHTML =
+          '<div style="max-width:520px;margin:80px auto;font-family:system-ui;color:#e6edf3">' +
+          '<h1 style="font-size:18px">Acesso restrito</h1>' +
+          '<p style="color:#8b949e">Faça login no painel ou abra a página /admin/ com o token na URL.</p></div>';
+        throw new Error('não autorizado');
+      }
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(data.message || ('HTTP ' + res.status));
+        return data;
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------ render
+  function badgeUpdate(flag) {
+    if (flag === true) return '<span class="badge new">atualização disponível</span>';
+    if (flag === false) return '<span class="badge ok">em dia</span>';
+    return '<span class="badge unknown">desconhecido</span>';
+  }
+
+  function shortDigest(d) {
+    if (!d) return '—';
+    var s = String(d).replace(/^sha256:/, '');
+    return s.slice(0, 12);
+  }
+
+  function versionCard(title, info, entry) {
+    if (!info) {
+      return '<div class="vcard"><div class="vhead"><span class="name">' + esc(title) +
+             '</span></div><div class="vnote">sem dados</div></div>';
+    }
+
+    var reg = info.registry || {};
+    var up = info.upstream || {};
+    var inst = info.installed || {};
+
+    var fonte = up.label || 'stable';
+    var behind = '';
+    if (up.majorsBehind === 0) behind = 'igual ao ' + fonte;
+    else if (up.majorsBehind > 0) behind = up.majorsBehind + ' major(s) atrás do ' + fonte;
+    else behind = '—';
+
+    var installedBadge = '';
+    if (entry) installedBadge = entry.installed
+      ? '<span class="badge ok">instalada</span>'
+      : '<span class="badge new">não instalada</span>';
+
+    return '<div class="vcard">' +
+      '<div class="vhead">' +
+        '<span class="name">' + esc(title) + '</span>' +
+        '<span class="img">' + esc(info.image || '') + '</span>' +
+        installedBadge +
+        badgeUpdate(reg.updateAvailable) +
+      '</div>' +
+      '<div class="vrow"><span class="k">Instalado</span><span class="v">' +
+        esc(inst.version || '—') + '</span></div>' +
+      '<div class="vrow"><span class="k">' + esc(up.label || 'Stable do Google') + '</span><span class="v">' +
+        esc(up.version || '—') + (up.error ? ' <span class="muted">(' + esc(up.error) + ')</span>' : '') +
+        '</span></div>' +
+      '<div class="vrow"><span class="k">Distância</span><span class="v">' + esc(behind) + '</span></div>' +
+      '<div class="vrow"><span class="k">Digest local</span><span class="v">' +
+        esc(shortDigest(reg.localDigest)) + '</span></div>' +
+      '<div class="vrow"><span class="k">Digest no registry</span><span class="v">' +
+        esc(shortDigest(reg.remoteDigest)) + '</span></div>' +
+      (reg.error ? '<div class="vnote">' + esc(reg.error) + '</div>' : '') +
+      '<div class="vactions">' +
+        (entry ? '<button data-install="' + esc(entry.browser) + '">' +
+          (entry.installed ? 'Reinstalar' : 'Instalar') + '</button>' : '') +
+        '<button data-img="' + esc(info.browser || '') + '">Atualizar imagem</button>' +
+        '<button data-img-recreate="' + esc(info.browser || '') + '">Atualizar e recriar</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderVersions(v) {
+    var box = el('versions-box');
+    if (!v) {
+      box.innerHTML = '<div class="vcard"><div class="vnote">versões indisponíveis</div></div>';
+      return;
+    }
+    box.innerHTML =
+      versionCard('Chromium', v.chromium, v.catalog && v.catalog.chromium) +
+      versionCard('Brave', v.brave, v.catalog && v.catalog.brave) +
+      versionCard('Firefox', v.firefox, v.catalog && v.catalog.firefox) +
+      '<div class="vactions">' +
+        '<button class="primary" id="btn-install-all">Instalar tudo</button>' +
+        (v.cached ? '<span class="vnote" style="margin:0;align-self:center">' +
+          'em cache (5 min) — "Verificar agora" força a consulta</span>' : '') +
+      '</div>';
+  }
+
+  function renderCloak(c) {
+    var box = el('cloak-box');
+    if (!c) {
+      box.innerHTML = '<div class="vcard"><div class="vnote">sem dados do CloakBrowser</div></div>';
+      return;
+    }
+
+    var free = c.free || {};
+    var pro = c.pro || {};
+    var licenses = c.licenses || [];
+
+    var licRows = licenses.length
+      ? licenses.map(function (l) {
+          var seats = (l.seatsActive !== null && l.seatsActive !== undefined)
+            ? l.seatsActive + '/' + (l.seatsLimit === null || l.seatsLimit === undefined ? '?' : l.seatsLimit)
+            : '—';
+          return '<div class="vrow">' +
+            '<span class="k">' + esc(l.masked || ('#' + l.id)) + '</span>' +
+            '<span class="v">' + esc(l.plan || 'plano ?') +
+              ' · prazo ' + esc(l.expires || '?') +
+              ' · lugares ' + esc(seats) +
+              ' · ' + esc(l.instances) + ' instância(s)' +
+              (l.checkedAt ? ' <span class="muted">(verif. ' + esc(l.checkedAt) + ')</span>' : '') +
+            '</span></div>';
+        }).join('')
+      : '<div class="vrow"><span class="k">Licenças</span><span class="v">' +
+        (c.licenseError ? esc(c.licenseError) : 'nenhuma chave na biblioteca') + '</span></div>';
+
+    box.innerHTML =
+      '<div class="vcard">' +
+        '<div class="vhead">' +
+          '<span class="name">Edições</span>' +
+          '<span class="img">' + esc(c.licenseCount) + ' chave(s)</span>' +
+        '</div>' +
+        '<div class="vrow"><span class="k">Free (sem chave)</span><span class="v">' +
+          esc(free.version || '—') + '</span></div>' +
+        '<div class="vrow"><span class="k">Imagem free</span><span class="v">' +
+          esc(free.image || '—') + '</span></div>' +
+        '<div class="vrow"><span class="k">Pro (com chave)</span><span class="v">' +
+          (pro.cachedBinary
+            ? 'binário em cache: ' + esc(pro.cachedBinary)
+            : 'sem binário em cache — usa o da imagem (' + esc(pro.version || '—') + ')') +
+          '</span></div>' +
+        '<div class="vrow"><span class="k">Imagem pro</span><span class="v">' +
+          esc(pro.image || '—') + '</span></div>' +
+        licRows +
+        '<div class="vnote">O binário Pro é baixado do vendor com a chave e vive num volume ' +
+          'partilhado. Atualizar recria as instâncias Pro em execução.</div>' +
+        '<div class="vactions">' +
+          '<button data-install="cloakbrowser">Instalar</button>' +
+          '<button id="btn-cloak-check">Verificar chaves</button>' +
+          '<button class="primary" id="btn-cloak-update">Atualizar binário Pro</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  // ------------------------------------------------------------------- ações
+  var busy = false;
+
+  function load() {
+    if (busy) return;
+    busy = true;
+    el('btn-refresh').disabled = true;
+
+    api('/api/admin/browsers').then(function (data) {
+      return (data && data.browsers ? data.browsers : []).reduce(function (acc, e) {
+        acc[e.browser] = e;
+        return acc;
+      }, {});
+    }).catch(function () { return {}; }).then(function (catalog) {
+      return api('/api/admin/versions').then(function (v) {
+        v.catalog = catalog;
+        renderVersions(v);
+        renderCloak(v.cloak);
+        el('pill-updated').textContent = 'atualizado ' + new Date().toLocaleTimeString('pt-BR');
+      });
+    }).catch(function (err) {
+      toast('Falha ao carregar: ' + err.message, 'bad');
+    }).then(function () {
+      busy = false;
+      el('btn-refresh').disabled = false;
+    });
+  }
+
+  function checkVersions() {
+    toast('Consultando registry e o stable do upstream…');
+    api('/api/admin/versions/check', { method: 'POST' })
+      .then(function (r) {
+        var bits = [];
+        ['chromium', 'brave', 'firefox'].forEach(function (k) {
+          if (r[k] && r[k].registry && r[k].registry.updateAvailable === true) bits.push(k + ' tem atualização');
+          if (r[k] && r[k].registry && r[k].registry.updateAvailable === false) bits.push(k + ' em dia');
+        });
+        toast(bits.length ? bits.join(' · ') : 'Versões verificadas', 'ok');
+        load();
+      })
+      .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
+  }
+
+  function updateImage(browser, recreate) {
+    if (!browser) return;
+    if (recreate) {
+      var ok = window.confirm(
+        'Atualizar a imagem de ' + browser + ' e RECRIAR as instâncias em execução?\n\n' +
+        'As sessões abertas nessas instâncias caem. O pull pode demorar alguns minutos.'
+      );
+      if (!ok) return;
+    }
+    toast('Atualizando a imagem de ' + browser + ' (pull pode demorar)...');
+    var path = '/api/admin/images/' + encodeURIComponent(browser) +
+      (recreate ? '/update-and-recreate' : '/update');
+    api(path, { method: 'POST', body: recreate ? { confirm: true } : {} })
+      .then(function (r) { toast(r.message || 'Imagem atualizada', 'ok'); load(); })
+      .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
+  }
+
+  function installBrowser(browser) {
+    var names = browser ? [browser] : null;
+    toast(names ? ('Instalando ' + names[0] + ' (pull/build pode demorar)...')
+                : 'Instalando todas as imagens (pode demorar)...');
+    api('/api/admin/browsers/install', { method: 'POST', body: { browsers: names } })
+      .then(function (r) { toast(r.message || 'Imagens instaladas', 'ok'); load(); })
+      .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
+  }
+
+  function cloakCheck() {
+    toast('Verificando as chaves no vendor…');
+    api('/api/admin/cloak/check', { method: 'POST' })
+      .then(function (r) { toast(r.message, 'ok'); load(); })
+      .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
+  }
+
+  function cloakUpdate() {
+    var ok = window.confirm(
+      'Atualizar o binário Pro do CloakBrowser?\n\n' +
+      'Isto baixa o binário mais recente do vendor e RECRIA as instâncias Pro ' +
+      'em execução. As sessões abertas nessas instâncias caem.'
+    );
+    if (!ok) return;
+    toast('Baixando o binário Pro (pode demorar)…');
+    api('/api/admin/cloak/update', { method: 'POST', body: { confirm: true } })
+      .then(function (r) { toast(r.message, 'ok'); load(); })
+      .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
+  }
+
+  // ---------------------------------------------------------------- eventos
+  el('btn-refresh').addEventListener('click', load);
+  el('btn-check').addEventListener('click', checkVersions);
+
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (!t || t.tagName !== 'BUTTON') return;
+    if (t.dataset.install) installBrowser(t.dataset.install);
+    else if (t.dataset.img) updateImage(t.dataset.img, false);
+    else if (t.dataset.imgRecreate) updateImage(t.dataset.imgRecreate, true);
+    else if (t.id === 'btn-install-all') installBrowser(null);
+    else if (t.id === 'btn-cloak-check') cloakCheck();
+    else if (t.id === 'btn-cloak-update') cloakUpdate();
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>
