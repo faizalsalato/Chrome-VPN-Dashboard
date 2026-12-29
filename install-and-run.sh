@@ -527,9 +527,25 @@ if [ -z "$CERTBOT_ACCOUNT" ] && [ "$CERTBOT_FOUND" -gt 0 ]; then
   latest_ts=""
   for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
     [ -n "$regr" ] || continue
-    ts=$(sed -n 's/.*"created": *"\([^"]*\)".*/\1/p' "$regr" 2>/dev/null | head -1)
+    # grep -oE em vez de sed com .* guloso: o formato real do regr.json varia
+    # (pretty-printed, minificado, "created" aninhado) e o sed antigo não
+    # extraía nada de nenhum ficheiro real — foi o "nenhuma é utilizável".
+    ts=$(grep -oE '"created"[[:space:]]*:[[:space:]]*"[^"]+"' "$regr" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
     if [ -n "$ts" ] && [ "$ts" \> "$latest_ts" ]; then
       latest_ts="$ts"
+      CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
+    fi
+  done
+fi
+if [ -z "$CERTBOT_ACCOUNT" ] && [ "$CERTBOT_FOUND" -gt 0 ]; then
+  # Nenhum `created` legível: a conta mais recente pelo mtime do regr.json
+  # (quando o certbot a criou), que não depende do formato do JSON.
+  latest_mtime=0
+  for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+    [ -n "$regr" ] || continue
+    mtime=$(stat -c %Y "$regr" 2>/dev/null || echo 0)
+    if [ "$mtime" -gt "$latest_mtime" ]; then
+      latest_mtime="$mtime"
       CERTBOT_ACCOUNT=$(basename "$(dirname "$regr")")
     fi
   done
@@ -543,7 +559,12 @@ elif [ "$CERTBOT_FOUND" -eq 0 ]; then
   echo "   Certbot: nenhuma conta encontrada em /etc/letsencrypt/accounts/ — criando a primeira com -m $EMAIL"
   certbot --nginx -d "$BASE_DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect
 else
-  echo "   Certbot: contas encontradas, mas nenhuma é utilizável — verifique /etc/letsencrypt/accounts/"
+  echo "   Certbot: contas encontradas, mas nenhuma é utilizável — diagnóstico:"
+  for regr in "${CERTBOT_REGR_FILES[@]:-}"; do
+    [ -n "$regr" ] || continue
+    echo "     $regr"
+    grep -oE '"(contact|created)"[[:space:]]*:[[:space:]]*(\[[^]]*\]|"[^"]*")' "$regr" 2>/dev/null | head -2 | sed 's/^/       /'
+  done
   exit 1
 fi
 
