@@ -342,6 +342,7 @@ async function chromeState(browser = 'chromium') {
     browser,
     image,
     installed: {
+      present: Boolean(local),
       version: installedVersion,
       major: parseInt(installedVersion, 10) || null
     },

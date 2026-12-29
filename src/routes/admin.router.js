@@ -6,6 +6,7 @@ const proxiesService = require('../services/proxies.service');
 const vpnCredentials = require('../services/vpn-credentials.service');
 const versionsService = require('../services/versions.service');
 const imageUpdate = require('../services/image-update.service');
+const browserCatalog = require('../services/browser-catalog.service');
 const cloakLicenses = require('../services/cloak-licenses.service');
 
 /**
@@ -158,6 +159,70 @@ router.post('/proxies/:id/test', async (req, res, next) => {
     if (err.status) {
       return res.status(err.status).json({ error: 'NotFound', message: err.message });
     }
+    next(err);
+  }
+});
+
+// ------------------------------------------------------- instalar navegadores
+//
+// "Instalar" = a mesma operação de "atualizar", mas quando a imagem ainda
+// não está no host. Antes, a única forma de ter navegador era criar a
+// primeira instância e esperar o download no meio. Aqui o operador prepara
+// o host de uma vez: o catálogo decide o que falta (base + derivada) e a
+// resposta devolve o que estava faltando, para a tela dizer o que mudou.
+// Não recria instâncias: instalar é preparação, não interrupção.
+
+/** POST /api/admin/browsers/install — instala um navegador ou todos. */
+router.post('/browsers/install', async (req, res, next) => {
+  try {
+    const browsers = Array.isArray(req.body && req.body.browsers) ? req.body.browsers : null;
+    const wanted = browsers && browsers.length ? browsers.map((b) => String(b).toLowerCase()) : null;
+
+    const entries = await browserCatalog.catalog();
+    const missing = [];
+    if (wanted) {
+      for (const name of wanted) {
+        if (name !== 'gluetun' && !browserCatalog.BROWSERS.includes(name)) {
+          return res.status(400).json({
+            error: 'ValidationError',
+            message: `Navegador invalido: ${name}. Use um de: ${browserCatalog.BROWSERS.join(', ')}, gluetun`
+          });
+        }
+        const entry = entries.find((e) => e.browser === name);
+        if (entry && !entry.installed) missing.push(name);
+      }
+    } else {
+      for (const entry of entries) if (!entry.installed) missing.push(entry.browser);
+    }
+
+    const results = [];
+    if (wanted) {
+      for (const name of wanted) {
+        if (name === 'gluetun') results.push(await browserCatalog.ensureGluetun());
+        else results.push(await browserCatalog.ensureBrowser(name));
+      }
+    } else {
+      results.push(...await browserCatalog.ensureAll());
+    }
+
+    res.json({
+      message: missing.length
+        ? `Instalado(s): ${missing.join(', ')}`
+        : 'Tudo já estava instalado',
+      missing,
+      results
+    });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: 'InstallError', message: err.message });
+    next(err);
+  }
+});
+
+/** GET /api/admin/browsers — o que cada navegador precisa e o que já está no host. */
+router.get('/browsers', async (req, res, next) => {
+  try {
+    res.json({ browsers: await browserCatalog.catalog() });
+  } catch (err) {
     next(err);
   }
 });

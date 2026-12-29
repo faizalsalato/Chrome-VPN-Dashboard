@@ -387,7 +387,7 @@
     return s.slice(0, 12);
   }
 
-  function versionCard(title, info) {
+  function versionCard(title, info, entry) {
     if (!info) {
       return '<div class="vcard"><div class="vhead"><span class="name">' + esc(title) +
              '</span></div><div class="vnote">sem dados</div></div>';
@@ -408,6 +408,7 @@
       '<div class="vhead">' +
         '<span class="name">' + esc(title) + '</span>' +
         '<span class="img">' + esc(info.image || '') + '</span>' +
+        installState(entry) +
         badgeUpdate(reg.updateAvailable) +
       '</div>' +
       '<div class="vrow"><span class="k">Instalado</span><span class="v">' +
@@ -422,6 +423,7 @@
         esc(shortDigest(reg.remoteDigest)) + '</span></div>' +
       (reg.error ? '<div class="vnote">' + esc(reg.error) + '</div>' : '') +
       '<div class="vactions">' +
+        installButton(entry) +
         '<button data-img="' + esc(info.browser || '') + '">Atualizar imagem</button>' +
         '<button data-img-recreate="' + esc(info.browser || '') + '">Atualizar e recriar</button>' +
       '</div>' +
@@ -438,14 +440,32 @@
     }
 
     box.innerHTML =
-      versionCard('Chromium', v.chromium) +
-      versionCard('Brave', v.brave) +
-      versionCard('Firefox', v.firefox) +
+      versionCard('Chromium', v.chromium, v.catalog && v.catalog.chromium) +
+      versionCard('Brave', v.brave, v.catalog && v.catalog.brave) +
+      versionCard('Firefox', v.firefox, v.catalog && v.catalog.firefox) +
       '<div class="vactions">' +
-        '<button class="primary" id="btn-check-versions">Verificar agora</button>' +
+        '<button class="primary" id="btn-install-all">Instalar tudo</button>' +
+        '<button id="btn-check-versions">Verificar agora</button>' +
         (v.cached ? '<span class="vnote" style="margin:0;align-self:center">' +
           'em cache (5 min) — "Verificar agora" força a consulta</span>' : '') +
       '</div>';
+  }
+
+  /**
+   * Estado de instalação vindo do catálogo. Sem catálogo (a página ainda
+   * não carregou /api/admin/browsers), mostra nada: afirmar "instalado"
+   * sem ler o Docker seria o mesmo erro de antes.
+   */
+  function installState(entry) {
+    if (!entry) return '';
+    if (entry.installed) return '<span class="badge ok">instalada</span>';
+    return '<span class="badge new">não instalada</span>';
+  }
+
+  function installButton(entry) {
+    if (!entry) return '';
+    return '<button data-install="' + esc(entry.browser) + '">' +
+      (entry.installed ? 'Reinstalar' : 'Instalar') + '</button>';
   }
 
   function renderCloak(c) {
@@ -498,6 +518,7 @@
         '<div class="vnote">O binário Pro é baixado do vendor com a chave e vive num volume ' +
           'partilhado. Atualizar recria as instâncias Pro em execução.</div>' +
         '<div class="vactions">' +
+          '<button data-install="cloakbrowser">Instalar</button>' +
           '<button id="btn-cloak-check">Verificar chaves</button>' +
           '<button class="primary" id="btn-cloak-update">Atualizar binário Pro</button>' +
         '</div>' +
@@ -534,13 +555,23 @@
     busy = true;
     el('btn-refresh').disabled = true;
 
-    api('/api/admin/state').then(function (data) {
-      renderMetrics(data);
-      renderInstances(data.instances || []);
-      renderProxies(data.proxies || []);
-      renderVersions(data.versions, data.versionsError);
-      renderCloak(data.versions && data.versions.cloak);
-      renderServer(data.server || {});
+    // O catálogo (o que falta instalar) não mora em /state: é uma consulta
+    // separada ao Docker. Falhar aqui não derruba o resto da página.
+    api('/api/admin/browsers').then(function (data) {
+      return (data && data.browsers ? data.browsers : []).reduce(function (acc, e) {
+        acc[e.browser] = e;
+        return acc;
+      }, {});
+    }).catch(function () { return {}; }).then(function (catalog) {
+      return api('/api/admin/state').then(function (data) {
+        renderMetrics(data);
+        renderInstances(data.instances || []);
+        renderProxies(data.proxies || []);
+        if (data.versions) data.versions.catalog = catalog;
+        renderVersions(data.versions, data.versionsError);
+        renderCloak(data.versions && data.versions.cloak);
+        renderServer(data.server || {});
+      });
     }).catch(function (err) {
       toast('Falha ao carregar: ' + err.message, 'bad');
     }).then(function () {
@@ -629,6 +660,14 @@
       .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
   }
 
+  function installBrowser(browser) {
+    var names = browser ? [browser] : null;
+    toast(names ? ('Instalando ' + names[0] + ' (pull/build pode demorar)...') : 'Instalando todas as imagens (pode demorar)...');
+    api('/api/admin/browsers/install', { method: 'POST', body: { browsers: names } })
+      .then(function (r) { toast(r.message || 'Imagens instaladas', 'ok'); load(); })
+      .catch(function (e) { toast('Falha: ' + e.message, 'bad'); });
+  }
+
   function cloakCheck() {
     toast('Verificando as chaves no vendor…');
     api('/api/admin/cloak/check', { method: 'POST' })
@@ -664,8 +703,10 @@
 
     if (t.dataset.act) act(t.dataset.id, t.dataset.act);
     else if (t.dataset.ptest) testProxy(t.dataset.ptest);
+    else if (t.dataset.install) installBrowser(t.dataset.install);
     else if (t.dataset.img) updateImage(t.dataset.img, false);
     else if (t.dataset.imgRecreate) updateImage(t.dataset.imgRecreate, true);
+    else if (t.id === 'btn-install-all') installBrowser(null);
     else if (t.id === 'btn-check-versions') checkVersions();
     else if (t.id === 'btn-cloak-check') cloakCheck();
     else if (t.id === 'btn-cloak-update') cloakUpdate();

@@ -207,6 +207,8 @@ do_install() {
       --admin-pass)    ADMIN_PASS_ARG="${2:-}"; shift 2 2>/dev/null || shift ;;
       --admin-pass=*)  ADMIN_PASS_ARG="${1#*=}"; shift ;;
       --yes|-y)    ASSUME_YES=1; shift ;;
+      --no-browsers) NO_BROWSERS=1; shift ;;
+      --no-browsers=*) NO_BROWSERS="${1#*=}"; shift ;;
       -*) echo "Opção desconhecida: $1 (use ./setup.sh install --help)"; exit 1 ;;
       *)  EMAIL_ARG="$1"; shift ;;   # compatibilidade: 1º argumento era o email
     esac
@@ -530,6 +532,15 @@ EOF
   fi
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab > /dev/null
 
+  # Imagens dos navegadores + gluetun: sem isto a primeira instância fica a
+  # baixar GB de registry e a construir derivadas no meio da criação — e o
+  # operador só descobre quando a instância demora. Pré-carrega aqui (ou
+  # depois, com ./setup.sh browsers). Não aborta a instalação se falhar:
+  # o painel sobe de qualquer forma, e a página /admin/ oferece instalar.
+  if [ "${NO_BROWSERS:-0}" != "1" ]; then
+    install_browsers "$@" || echo "⚠️  Pré-carregamento das imagens falhou (o painel já está a rodar). Rode ./setup.sh browsers de novo."
+  fi
+
   echo ""
   echo "✅ Dashboard instalado e rodando na porta $PORT!"
   echo "📍 https://$BASE_DOMAIN"
@@ -542,6 +553,7 @@ EOF
   echo "🔐 Login do painel: ${ADMIN_USER} / ${ADMIN_PASS}"
   echo "   Para trocar a senha depois: ./setup.sh password"
   echo "   Para trocar a porta depois: ./setup.sh port <nova-porta>"
+  echo "   Para instalar os navegadores depois: ./setup.sh browsers"
 }
 
 # Certificado do painel (o wildcard por subdomínio não é coberto aqui — cada
@@ -624,6 +636,89 @@ obter_certificado() {
     done
     exit 1
   fi
+}
+
+# ============================================================
+# browsers — instala as imagens que as instâncias precisam
+#
+# As imagens derivadas (Chromium sem --test-type, CloakBrowser com KasmVNC)
+# NÃO existem em registry: só a base é baixada, e a derivada é construída
+# localmente a partir do Dockerfile de deploy/. Por isso o `docker pull`
+# sozinho não chega. A fonte da verdade é o browser-catalog.service do app
+# (o mesmo que a página /admin/ usa) — o script só o chama, com os envs
+# do unit, para não divergir de CLOAKBROWSER_IMAGE/CHROMIUM_IMAGE.
+# ============================================================
+install_browsers() {
+  local browsers_list="$1"
+  if [ ! -d "$APP_DIR" ] || [ ! -f "$APP_DIR/src/services/browser-catalog.service.js" ]; then
+    echo "❌ App não encontrado em $APP_DIR. Rode ./setup.sh install primeiro."
+    return 1
+  fi
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    echo "❌ Docker não responde. Instale o Docker e rode de novo."
+    return 1
+  fi
+
+  # Os defaults espelham o que o unit/systemd carrega (ver do_install).
+  local cloak_img="${CLOAKBROWSER_IMAGE:-cloakhq/cloakbrowser:latest}"
+  local chromium_img="${CHROMIUM_BASE_IMAGE:-lscr.io/linuxserver/chromium:latest}"
+  local browser_img="${BROWSER_IMAGE:-chrome-vpn-dashboard-browser:latest}"
+  local chromium_derived="${CHROMIUM_IMAGE:-chrome-vpn-dashboard-chromium:latest}"
+
+  echo "🌐 Instalando imagens dos navegadores (gluetun + navegadores)..."
+  # O catálogo decide o que baixar e o que construir. `--all` é o padrão;
+  # com uma lista, instala só esses (chromium, cloakbrowser, firefox,
+  # brave, gluetun). CloakBrowser instala só a edição free — a Pro precisa
+  # de chave e fica para a página /admin/.
+  local resultado
+  resultado=$(cd "$APP_DIR" && CLOAKBROWSER_IMAGE="$cloak_img" CHROMIUM_BASE_IMAGE="$chromium_img" \
+    BROWSER_IMAGE="$browser_img" CHROMIUM_IMAGE="$chromium_derived" \
+    node -e '
+      const catalog = require("./src/services/browser-catalog.service");
+      (async () => {
+        const names = process.argv[1];
+        const wanted = names === "--all" ? null : names.split(",");
+        const results = wanted ? [] : await catalog.ensureAll();
+        if (wanted) {
+          for (const name of wanted) {
+            if (name === "gluetun") results.push(await catalog.ensureGluetun());
+            else results.push(await catalog.ensureBrowser(name));
+          }
+        }
+        for (const r of results) {
+          console.log(`[setup] ${r.browser}: ${r.image}${r.built ? " (derivada construída)" : ""}${r.already ? " (já estava)" : ""}`);
+        }
+      })().catch((err) => { console.error("[setup] " + err.message); process.exit(1); });
+    ' "${browsers_list:---all}") || return 1
+  printf '%s\n' "$resultado"
+
+  echo "✅ Imagens prontas. A primeira instância sobe sem baixar nada."
+  return 0
+}
+
+do_browsers() {
+  local lista="--all"
+  case "${1:-}" in
+    ""|--all|all) lista="--all" ;;
+    --help|-h)    usage_browsers; return 0 ;;
+    --*) echo "❌ Uso: ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]" >&2; return 1 ;;
+    *)   lista="$*" ;;
+  esac
+  require_root
+  install_browsers "$lista"
+}
+
+usage_browsers() {
+  cat <<'USO'
+Uso: ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]
+
+Sem argumentos, instala tudo (gluetun + Chromium, CloakBrowser free e
+Firefox). As derivadas são construídas localmente a partir de
+deploy/browser-image e deploy/chromium-image.
+
+O CloakBrowser Pro (binário do vendor com chave) não entra aqui: ele é
+baixado por instância, na página /admin/.
+USO
 }
 
 # ============================================================
@@ -873,6 +968,19 @@ do_status() {
   if command -v nginx >/dev/null 2>&1; then
     echo "  Nginx   : $(systemctl is-active nginx 2>/dev/null || echo 'inativo')"
   fi
+  # Imagens: só o nome e se estão no host. Sem Docker, diz que não sabe.
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    local img
+    for img in qmcgaw/gluetun lscr.io/linuxserver/chromium:latest lscr.io/linuxserver/firefox:latest \
+               lscr.io/linuxserver/brave:latest cloakhq/cloakbrowser:latest \
+               chrome-vpn-dashboard-browser:latest chrome-vpn-dashboard-chromium:latest; do
+      if docker image inspect "$img" >/dev/null 2>&1; then
+        echo "  Imagem  : $img ✓"
+      else
+        echo "  Imagem  : $img — falta (./setup.sh browsers)"
+      fi
+    done
+  fi
 }
 
 # ============================================================
@@ -892,6 +1000,8 @@ Ações:
                ./setup.sh port 8080
   password     Troca a senha do painel (banco + unit).
                ./setup.sh password [--admin-pass <senha>] [--admin-user <nome>]
+  browsers    Instala as imagens dos navegadores (gluetun + navegadores).
+               ./setup.sh browsers [chromium|cloakbrowser|firefox|brave|gluetun ...]
   status       Mostra unit, porta, domínio e estado do nginx.
 
 Sem ação, imprime esta ajuda.
@@ -903,6 +1013,7 @@ case "${1:-}" in
   uninstall) shift; do_uninstall "$@" ;;
   port)      shift; do_port "$@" ;;
   password)  shift; do_password "$@" ;;
+  browsers)  shift; do_browsers "$@" ;;
   status)    shift; do_status "$@" ;;
   --help|-h|help) usage ;;
   "")        usage; exit 1 ;;

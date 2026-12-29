@@ -17,8 +17,7 @@ const fingerprintService = require('./fingerprint.service');
 const chromeContainer = require('./chrome-container.service');
 const gluetunContainer = require('./gluetun-container.service');
 const cloakbrowser = require('./cloakbrowser.service');
-const browserImage = require('./browser-image.service');
-const chromiumImage = require('./chromium-image.service');
+const browserCatalog = require('./browser-catalog.service');
 const bookmarks = require('./bookmarks.service');
 const profileFiles = require('./profile-files.service');
 
@@ -132,26 +131,27 @@ class DockerService {
   /**
    * Garante a imagem do navegador antes de criar o container.
    *
-   * O CloakBrowser usa uma imagem LOCAL (`browserImage.image()`): a oficial
-   * mais o patch que troca o Xvfb pelo KasmVNC no tamanho de tela do perfil.
-   * Ela não está em registry nenhum — sai da imagem oficial (baixada aqui) e é
-   * construída localmente. Baixar pelo nome derivado falharia sempre.
+   * A regra de "como a imagem entra no host" mora no browser-catalog.service
+   * (a BASE vem de registry; a derivada é construída localmente — baixar pelo
+   * nome derivado falharia sempre). Aqui só entra a edição do CloakBrowser:
+   * só a Pro baixa o binário com a chave, por instância.
    */
   async ensureBrowserImage(browser, edition) {
     if (cloakbrowser.isCloakBrowser(browser)) {
-      const base = cloakbrowser.baseImage(edition);
-      await this._pullImage(base);
-      return browserImage.ensureImage(base);
+      if (cloakbrowser.editionOf(edition) === 'pro') {
+        const base = cloakbrowser.baseImage('pro');
+        await this._pullImage(base);
+        const browserImage = require('./browser-image.service');
+        return browserImage.ensureImage(base);
+      }
+      const result = await browserCatalog.ensureBrowser('cloakbrowser');
+      return result.image;
     }
-    // Chromium: a imagem oficial e baixada e a DERIVADA e construida a partir
-    // dela (o --test-type sai do wrapper, ver chromium-image.service). Baixar
-    // pelo nome derivado falharia sempre: ela nao esta em registry nenhum.
     if (browser === 'chromium' || browser === undefined || browser === null) {
-      const base = chromiumImage.baseImage();
-      await this._pullImage(base);
-      return chromiumImage.ensureImage(base);
+      const result = await browserCatalog.ensureBrowser('chromium');
+      return result.image;
     }
-    return this._pullImage(chromeContainer.imageFor(browser));
+    return browserCatalog.ensureBrowser(browser).then((r) => r.image);
   }
 
   /**
