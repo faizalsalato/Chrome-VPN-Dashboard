@@ -469,9 +469,17 @@ class CloakBrowserService {
       // Sem pré-busca de DNS: o prefetch resolve nomes fora do proxy e vaza o
       // resolver real (a política NetworkPredictionOptions cobre o resto).
       '--dns-prefetch-disable',
+      // Sem GPU real o Chromium não deve tentar abrir o hardware: o fallback
+      // para software é mais lento que partir do software desde o início.
+      '--disable-gpu',
       // Em modo headed o Chromium bloqueia WebGL em GPU de software (X sem
       // GPU): esta flag deixa o SwiftShader servir o WebGL. É o que o wrapper usa.
       '--ignore-gpu-blocklist',
+      // Timers e pintura fora de tela não mudam o que quem usa o VNC vê; o
+      // navegador despausa sozinho quando a aba ganha foco.
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
       // O binário ignora este endereço de propósito (prende no loopback); a
       // flag fica porque é a forma padrão de pedir o DevTools ligado. Quem
       // expõe para fora é o roteador acima.

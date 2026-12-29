@@ -73,18 +73,20 @@ RUN cat /usr/local/share/pulse-virtual.pa >> /etc/pulse/system.pa \
 # qualidade dinâmica entre 7 e 8 — cada quadro cheio passa de centenas de kB, o
 # encoder WebP (no CPU do servidor) vira o gargalo e a tela enfileira, com o
 # atraso crescendo sem parar. Aqui:
-#   -FrameRate               25   teto de quadros por cliente (metade do padrão);
-#   -DynamicQualityMin/Max 3/6    faixa da qualidade dinâmica (o padrão 7/8
-#                                 nunca descia);
+#   -FrameRate               30   teto de quadros por cliente (o padrão é 60,
+#                                 que enfileira no encoder WebP);
+#   -DynamicQualityMin/Max 4/7    faixa da qualidade dinâmica: sobe o teto
+#                                 (padrão 7/8 nunca descia, mas o 6 antigo
+#                                 deixava o texto serrilhado no scroll);
 #   -CompareFB                1   compara o framebuffer sempre: manda só o que
 #                                 mudou, em vez de deixar o modo automático;
-#   -Webp/JpegVideoQuality    5   qualidade no modo vídeo (scroll/vídeo, onde o
+#   -Webp/JpegVideoQuality    6   qualidade no modo vídeo (scroll/vídeo, onde o
 #                                 olho perdoa mais que no texto).
 # Continuam ajustáveis sem reconstruir a imagem: as variáveis KASM_* vêm do
 # .env do dashboard (ver PASSTHROUGH_ENV no cloakbrowser.service).
 
 RUN sed -i \
-      's#Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &.*#Xvnc :99 -websocketPort "${KASM_PORT:-9225}" -rfbport -1 -geometry "${SCREEN_WIDTH:-1366}x${SCREEN_HEIGHT:-768}" -depth 24 -SecurityTypes None -DisableBasicAuth -interface 127.0.0.1 -publicIP 127.0.0.1 -AlwaysShared -FrameRate="${KASM_FRAME_RATE:-25}" -DynamicQualityMin="${KASM_QUALITY_MIN:-3}" -DynamicQualityMax="${KASM_QUALITY_MAX:-6}" -CompareFB=1 -WebpVideoQuality="${KASM_VIDEO_QUALITY:-5}" -JpegVideoQuality="${KASM_VIDEO_QUALITY:-5}" -httpd /usr/share/kasmvnc/www >/tmp/xvnc.log 2>\&1 \&#' \
+      's#Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &.*#Xvnc :99 -websocketPort "${KASM_PORT:-9225}" -rfbport -1 -geometry "${SCREEN_WIDTH:-1366}x${SCREEN_HEIGHT:-768}" -depth 24 -SecurityTypes None -DisableBasicAuth -interface 127.0.0.1 -publicIP 127.0.0.1 -AlwaysShared -FrameRate="${KASM_FRAME_RATE:-30}" -DynamicQualityMin="${KASM_QUALITY_MIN:-4}" -DynamicQualityMax="${KASM_QUALITY_MAX:-7}" -CompareFB=1 -WebpVideoQuality="${KASM_VIDEO_QUALITY:-6}" -JpegVideoQuality="${KASM_VIDEO_QUALITY:-6}" -httpd /usr/share/kasmvnc/www >/tmp/xvnc.log 2>\&1 \&#' \
       /entrypoint.sh \
  && grep -q 'Xvnc :99' /entrypoint.sh \
  && ! grep -q '^Xvfb ' /entrypoint.sh

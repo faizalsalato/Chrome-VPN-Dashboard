@@ -505,6 +505,12 @@ Environment=CLOAKBROWSER_IMAGE_PRO=cloakhq/cloakbrowser:latest
 Environment=CLOAKBROWSER_IMAGE=cloakhq/cloakbrowser:latest
 Environment=BROWSER_IMAGE=chrome-vpn-dashboard-browser:latest
 Environment=KASM_PORT=9225
+# Qualidade/ritmo da tela do KasmVNC (sobem sem reconstruir a imagem; o
+# default do Dockerfile é 30/4/7/6 — os valores abaixo espelham esse default).
+Environment=KASM_FRAME_RATE=30
+Environment=KASM_QUALITY_MIN=4
+Environment=KASM_QUALITY_MAX=7
+Environment=KASM_VIDEO_QUALITY=6
 Environment=AUDIO_RATE=24000
 Environment=AUDIO_CHANNELS=1
 Environment=MAX_UPLOAD_BYTES=0

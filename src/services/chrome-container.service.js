@@ -22,7 +22,18 @@ const CHROME_IMAGE = chromiumImage.image();
 const BRAVE_IMAGE = 'lscr.io/linuxserver/brave:latest';
 const FIREFOX_IMAGE = 'lscr.io/linuxserver/firefox:latest';
 // Flags base do Chromium (headless-friendly). Preservadas pelo wrapper do LinuxServer.
-const BASE_CLI = '--no-sandbox --disable-gpu --disable-dev-shm-usage';
+// Sem `--disable-gpu`, o Chromium tenta abrir GPU real no X headless: a chamada
+// trava (sem driver) e o processo cai para software renderer, com o custo do
+// relógio do display por frame. `--disable-gpu` deixa o compositing em software
+// desde o início, sem tentar o hardware que não existe no container.
+// `--ignore-gpu-blocklist` libera o SwiftShader para WebGL em modo headed.
+// `--disable-software-rasterizer` não entra: ele desabilitaria o rasterizador de
+// software que o container usa por falta de GPU. Os três itens de timer/paint
+// abaixo só removem trabalho que o uso remoto não pode ver: com a tela servida
+// por VNC, timers em segundo plano e pintura fora de tela não mudam o que o
+// usuário vê — e continuam liberados quando a página ganha foco (com a aba em
+// primeiro plano o navegador despausa por conta própria).
+const BASE_CLI = '--no-sandbox --disable-gpu --disable-dev-shm-usage --ignore-gpu-blocklist --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding';
 // Caminho da extensão de fingerprint dentro do container (bate com o
 // EXT_SUBDIR do fingerprint.service — há teste garantindo a igualdade).
 const EXTENSION_CONTAINER_PATH = '/config/fp-extension';
