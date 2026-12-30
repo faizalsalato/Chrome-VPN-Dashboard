@@ -46,6 +46,12 @@ const PLATFORMS = [
 // Sem DEFAULT_PLATFORM: o sorteio por seed escolhe a plataforma (ver `generate`).
 // `PLATFORMS` continua a lista completa, com Linux no primeiro lugar por
 // convenção de leitura, não por default.
+// Marca de que a plataforma veio do sorteio por seed. Perfis antigos tinham
+// `platform: "Linux x86_64"` fixo, e o `sync` preservava qualquer valor — então
+// o guard de re-sorteio só pode distinguir "sorteado" de "fixo" por esta marca,
+// não pelo valor. O `sync` regenera quem não tem a marca (ainda que já tenha
+// `platform`), e a regeneração passa por aqui e ganha a marca.
+const PLATFORM_SORTED = true;
 // Resolução única: a de um notebook comum (1366x768), que é o que o usuário vê
 // na tela — o X do container nasce nesse tamanho, igual ao que o perfil anuncia
 // nas flags `--fingerprint-screen-*`. 1536x864 e 1280x720 ficaram de fora por
@@ -142,6 +148,7 @@ class FingerprintService {
         userAgent: `Mozilla/5.0 (${platformInfo.ua}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`,
         appVersion: `5.0 (${platformInfo.ua}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`,
         platform: platformInfo.platform,
+        platformSorted: PLATFORM_SORTED,
         vendor: platformInfo.vendor,
         product: 'Gecko',
         hardwareConcurrency: pick([4, 8, 8, 12, 16]),

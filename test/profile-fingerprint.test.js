@@ -22,6 +22,16 @@ function identityOf(fingerprint) {
   };
 }
 
+// Perfil antigo: `platform` fixo em Linux (sem a marca `platformSorted`).
+function legacyFixedLinux(fingerprint) {
+  return Object.assign({}, fingerprint, {
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+    appVersion: '5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+    platform: 'Linux x86_64',
+    platformSorted: undefined
+  });
+}
+
 describe('generate', () => {
   it('gera o perfil no idioma e fuso do país', () => {
     const fingerprint = profileFingerprint.generate('chrome1', GERMANY);
@@ -30,6 +40,12 @@ describe('generate', () => {
     expect(fingerprint.languages).toEqual(['de-DE', 'de', 'en-US', 'en']);
     expect(fingerprint.timezone).toBe('Europe/Berlin');
     expect(fingerprint.geo.countryCode).toBe('DE');
+  });
+
+  it('marca a plataforma como sorteada pelo seed', () => {
+    const fingerprint = profileFingerprint.generate('chrome7', GERMANY);
+    expect(fingerprint.platformSorted).toBe(true);
+    expect(['Linux x86_64', 'Win32', 'MacIntel']).toContain(fingerprint.platform);
   });
 
   it('a identidade é determinística pelo seed', () => {
@@ -93,6 +109,25 @@ describe('sync', () => {
     const result = profileFingerprint.sync(stored, 'chrome1', GERMANY);
     expect(result.changed).toBe(false);
     expect(result.fingerprint).toBe(stored);
+  });
+
+  it('perfil antigo com plataforma fixa em Linux é re-sorteadada pelo seed', () => {
+    const antigo = legacyFixedLinux(profileFingerprint.generate('chrome1', GERMANY));
+    const result = profileFingerprint.sync(antigo, 'chrome1', GERMANY);
+
+    expect(result.changed).toBe(true);
+    expect(result.fingerprint.platformSorted).toBe(true);
+    // Mesma plataforma que o gerador sorteia para esse seed, não a fixa.
+    expect(result.fingerprint.platform).toBe(profileFingerprint.generate('chrome1', GERMANY).platform);
+  });
+
+  it('quem já sorteou Linux continua Linux (só a marca distingue)', () => {
+    const sortedLinux = profileFingerprint.generate('chrome9', GERMANY);
+    if (sortedLinux.platform !== 'Linux x86_64') return;
+
+    const result = profileFingerprint.sync(sortedLinux, 'chrome9', GERMANY);
+    expect(result.changed).toBe(false);
+    expect(result.fingerprint).toBe(sortedLinux);
   });
 
   it('VPN reconectada em outro país re-alinha idioma e fuso', () => {

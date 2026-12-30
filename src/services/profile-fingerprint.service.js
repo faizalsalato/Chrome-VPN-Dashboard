@@ -51,12 +51,13 @@ class ProfileFingerprintService {
     let fingerprint = current;
     let changed = false;
 
-    // Perfis criados antes do sorteio de plataforma não têm `platform` (a
-    // identidade vinha sempre do Linux). Gerar de novo a partir do MESMO seed
-    // devolve a plataforma sorteada para esse seed, coerente com a UA e os
-    // Client Hints — e o `changed` faz o container ser recriado com as novas
-    // flags. Perfis com plataforma já sorteada nunca são tocados.
-    if (!current || !current.platform) {
+    // Perfis criados antes do sorteio de plataforma carregam `platform: "Linux x86_64"`
+    // fixo (a marca `platformSorted` só existe no que o `generate` gera). Gerar de
+    // novo a partir do MESMO seed devolve a plataforma sorteada para esse seed,
+    // coerente com a UA e os Client Hints — e o `changed` faz o container ser
+    // recriado com as novas flags. Perfis já marcados nunca são re-sorteadados:
+    // uma instância que já sorteou Linux continua Linux (é o sorteio, não um bug).
+    if (!current || current.platformSorted !== true) {
       fingerprint = fingerprintService.generate(seed, location || current && current.geo);
       changed = true;
     } else if (hasLocation && !this.sameLocation(current.geo, location)) {
